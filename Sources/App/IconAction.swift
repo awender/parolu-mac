@@ -77,7 +77,9 @@ private struct NativeIconButton: NSViewRepresentable {
         view.toolTip = showHelp ? english : nil
         view.setAccessibilityLabel(english)
         view.setAccessibilityHelp(showHelp ? english : nil)
-        _ = view.cell?.accessibilitySetOverrideValue("en", forAttribute: .languageAttribute)
+        if #available(macOS 26, *) {
+            _ = view.cell?.accessibilitySetOverrideValue("en", forAttribute: .languageAttribute)
+        }
         view.invalidateIntrinsicContentSize()
     }
 
