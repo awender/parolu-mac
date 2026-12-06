@@ -246,8 +246,17 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
         func bytes(_ value: UInt32) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
         let length = UInt32(samples.count * 2)
         let rate = UInt32(VeraEngine.sampleRate)
-        return Data("RIFF".utf8) + bytes(36 + length) + Data("WAVEfmt ".utf8) + bytes(16)
-            + Data([1, 0, 1, 0]) + bytes(rate) + bytes(rate * 2) + Data([2, 0, 16, 0])
-            + Data("data".utf8) + bytes(length) + samples.withUnsafeBytes { Data($0) }
+        var wave = Data("RIFF".utf8)
+        wave.append(bytes(36 + length))
+        wave.append(Data("WAVEfmt ".utf8))
+        wave.append(bytes(16))
+        wave.append(contentsOf: [1, 0, 1, 0])
+        wave.append(bytes(rate))
+        wave.append(bytes(rate * 2))
+        wave.append(contentsOf: [2, 0, 16, 0])
+        wave.append(Data("data".utf8))
+        wave.append(bytes(length))
+        samples.withUnsafeBytes { wave.append(contentsOf: $0) }
+        return wave
     }
 }

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import base64
 import hashlib
 import io
@@ -14,6 +15,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -110,7 +112,7 @@ def blob_ids(repository: str, encrypted: bytes) -> list[str]:
     return ids
 
 
-def upload(repository: str) -> None:
+def upload(repository: str) -> tuple[str, str]:
     source = run("git", "rev-parse", "HEAD").decode().strip()
     if run("git", "status", "--porcelain", "--untracked-files=normal").strip():
         raise RuntimeError("Commit or exclude worktree changes before submitting a reviewed revision.")
@@ -129,6 +131,7 @@ def upload(repository: str) -> None:
     digest = hashlib.sha256(encrypted).hexdigest()
     for variable, value in (("PAROLU_INPUT_BLOBS", ids), ("PAROLU_INPUT_DIGEST", digest), ("PAROLU_INPUT_SOURCE", source)):
         run("gh", "variable", "set", variable, "--repo", repository, "--body", value)
+    submitted_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     head = subprocess.run(["git", "ls-remote", "--heads", "origin", "refs/heads/ci-validation"],
                           cwd=ROOT, stdout=subprocess.PIPE, check=True).stdout.decode()
     if head.startswith(source):
@@ -136,7 +139,33 @@ def upload(repository: str) -> None:
             "-f", f"blobs={ids}", "-f", f"input_sha256={digest}")
     else:
         subprocess.run(["git", "push", "origin", f"{source}:refs/heads/ci-validation"], cwd=ROOT, check=True)
-    print(f"Submitted {source}; encrypted inputs {digest}.")
+    print(f"Submitted {source}; encrypted inputs {digest}.", flush=True)
+    return source, submitted_at
+
+
+def wait_and_retrieve(repository: str, commit: str, submitted_at: str) -> None:
+    for _ in range(10):
+        data = run("gh", "run", "list", "--repo", repository, "--workflow", "apple.yml", "--branch", "ci-validation",
+                   "--commit", commit, "--created", f">={submitted_at}", "--limit", "3", "--json", "databaseId,url")
+        runs = json.loads(data)
+        if runs:
+            if len(runs) != 1:
+                raise RuntimeError(f"Multiple matching Actions runs for {commit}; use retrieve with the intended run ID.")
+            info = runs[0]
+            break
+        time.sleep(60)
+    else:
+        raise RuntimeError(f"No matching Actions run appeared for {commit}.")
+    print(info["url"], flush=True)
+    run_id = str(info["databaseId"])
+    process = subprocess.run(["gh", "run", "watch", run_id, "--repo", repository, "--interval", "60", "--exit-status"], cwd=ROOT)
+    if process.returncode:
+        artifacts = json.loads(run("gh", "api", f"repos/{repository}/actions/runs/{run_id}/artifacts", "--jq", ".artifacts"))
+        if not any(item["name"] == f"parolu-{commit}" and not item["expired"] for item in artifacts):
+            raise RuntimeError(f"Actions run {run_id} failed before producing verified output.")
+    retrieve(repository, run_id, commit)
+    if process.returncode:
+        raise RuntimeError(f"Actions run {run_id} failed; any verified outputs have been retained.")
 
 
 def receive() -> None:
@@ -205,11 +234,14 @@ def main() -> None:
     parser.add_argument("--repository", default="awender/parolu-mac")
     parser.add_argument("--run-id")
     parser.add_argument("--commit")
+    parser.add_argument("--submit-only", action="store_true", help="Leave monitoring and retrieval to the caller.")
     args = parser.parse_args()
     if args.command == "capture":
         print(capture())
     elif args.command == "submit-reviewed":
-        upload(args.repository)
+        commit, submitted_at = upload(args.repository)
+        if not args.submit_only:
+            wait_and_retrieve(args.repository, commit, submitted_at)
     elif args.command == "receive":
         receive()
     elif args.command == "seal-output":

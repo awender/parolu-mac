@@ -25,13 +25,17 @@ common=(-project Parolu.xcodeproj -clonedSourcePackagesDirPath "$build/packages"
 status="$build/checks.tsv"
 : > "$status"
 mark() { printf '%s\t%s\n' "$1" "$2" >> "$status"; }
+diagnose() {
+  grep -E '(error:|failed:|XCTAssert|Test Case .* (failed|passed)|Undefined symbols)' "$1" | cut -c 1-400 || true
+  tail -n 26 "$1"
+}
 
 # Run the targeted reference/feature verification before creating distribution packages.
 xcodebuild "${common[@]}" -scheme Parolu-macOS -configuration Debug \
   -destination 'platform=macOS,arch=arm64' -derivedDataPath "$build/mac-tests" \
   -resultBundlePath "$build/mac-core.xcresult" -parallel-testing-enabled NO \
   -only-testing:ParoluMacTests test CODE_SIGNING_ALLOWED=NO > "$build/mac-core.log" 2>&1 || {
-    tail -n 120 "$build/mac-core.log"; exit 1;
+    diagnose "$build/mac-core.log"; exit 1;
   }
 mark macOSCore passed
 
@@ -43,7 +47,7 @@ capture() {
     test CODE_SIGNING_ALLOWED=NO > "$build/$platform.log" 2>&1; then
     mark "$platform" passed
   else
-    tail -n 100 "$build/$platform.log"
+    diagnose "$build/$platform.log"
     mark "$platform" failed
     return 1
   fi
@@ -53,6 +57,7 @@ capture() {
   python3 Tools/release_checks.py screenshots "$platform" "$attachments"
 }
 capture macOS Parolu-macOS 'platform=macOS,arch=arm64' ParoluMacUI "$build/mac-tests"
+python3 Tools/release_checks.py destinations > "$build/sim-destinations.tsv"
 while IFS=$'\t' read -r platform device name; do
   printf '%s destination: %s (%s)\n' "$platform" "$name" "$device"
   xcrun simctl boot "$device" || xcrun simctl list devices booted | grep -q "$device"
@@ -60,15 +65,15 @@ while IFS=$'\t' read -r platform device name; do
   xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState unplugged --batteryLevel 100
   capture "$platform" Parolu-iOS "platform=iOS Simulator,id=$device" ParoluMobileUI "$build/mobile-tests"
   xcrun simctl shutdown "$device"
-done < <(python3 Tools/release_checks.py destinations)
+done < "$build/sim-destinations.tsv"
 
 xcodebuild "${common[@]}" -scheme Parolu-macOS -configuration Release -destination 'generic/platform=macOS' \
   -derivedDataPath "$build/mac-release" build CODE_SIGNING_ALLOWED=NO > "$build/mac-release.log" 2>&1 || {
-    tail -n 120 "$build/mac-release.log"; exit 1;
+    diagnose "$build/mac-release.log"; exit 1;
   }
 xcodebuild "${common[@]}" -scheme Parolu-iOS -configuration Release -destination 'generic/platform=iOS' \
   -derivedDataPath "$build/mobile-release" build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO > "$build/mobile-release.log" 2>&1 || {
-    tail -n 120 "$build/mobile-release.log"; exit 1;
+    diagnose "$build/mobile-release.log"; exit 1;
   }
 
 mac="$build/mac-release/Build/Products/Release/Parolu.app"
