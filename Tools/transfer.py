@@ -193,9 +193,9 @@ def seal_output() -> None:
     directory = BUILD / "assembled"
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as output:
-        for path in sorted(directory.rglob("*")):
-            if path.is_file():
-                output.write(path, path.relative_to(directory).as_posix())
+        manifest = json.loads((directory / "release-info.json").read_text(encoding="utf-8"))
+        for name in sorted([*manifest["files"], "release-info.json"]):
+            output.write(directory / name, name)
     encrypted = aead(archive.getvalue(), bytes.fromhex(os.environ["PAROLU_TRANSFER_KEY"]), b"parolu-build-output-v1")
     (BUILD / "parolu-output.aes").write_bytes(encrypted)
 

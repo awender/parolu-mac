@@ -7,6 +7,16 @@ build="$root/.build"
 out="$build/assembled"
 mkdir -p "$build" "$out" "$build/tools"
 export PAROLU_BUILD="$build"
+mount=""
+finish() {
+  local status=$?
+  if [[ -n "$mount" ]]; then hdiutil detach "$mount" >/dev/null 2>&1 || true; fi
+  if [[ "$status" != 0 && ! -f "$out/release-info.json" && -f "$build/checks.tsv" ]]; then
+    python3 Tools/release_checks.py partial-manifest || true
+  fi
+  return "$status"
+}
+trap finish EXIT
 
 # Use the stable, preinstalled default Xcode on the pinned runner image.
 xcodebuild -version | tee "$build/xcode.txt"
@@ -69,11 +79,19 @@ capture macOS Parolu-macOS 'platform=macOS,arch=arm64' ParoluMacUI "$build/mac-t
 python3 Tools/release_checks.py destinations > "$build/sim-destinations.tsv"
 while IFS=$'\t' read -r platform device name; do
   printf '%s destination: %s (%s)\n' "$platform" "$name" "$device"
-  xcrun simctl boot "$device" || xcrun simctl list devices booted | grep -q "$device"
-  xcrun simctl bootstatus "$device" -b
-  xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState unplugged --batteryLevel 100
+  if ! xcrun simctl boot "$device" && ! xcrun simctl list devices booted | grep -q "$device"; then
+    mark "$platform" simulator-boot-failed
+    ui_failed=1
+    continue
+  fi
+  if ! xcrun simctl bootstatus "$device" -b; then
+    mark "$platform" simulator-boot-failed
+    ui_failed=1
+    continue
+  fi
+  xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState discharging --batteryLevel 100 || true
   capture "$platform" Parolu-iOS "platform=iOS Simulator,id=$device" ParoluMobileUI "$build/mobile-tests" || ui_failed=1
-  xcrun simctl shutdown "$device"
+  xcrun simctl shutdown "$device" || true
 done < "$build/sim-destinations.tsv"
 if [[ "$ui_failed" == 1 ]]; then
   python3 Tools/release_checks.py partial-manifest
@@ -103,7 +121,6 @@ hdiutil create -quiet -volname 'Parolu!' -srcfolder "$stage" -fs HFS+ -format UD
 mount="$build/dmg-mounted"
 mkdir "$mount"
 hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$out/Parolu-macOS.dmg"
-trap 'hdiutil detach "$mount" >/dev/null 2>&1 || true' EXIT
 
 payload="$build/ipa-root/Payload"
 mkdir -p "$payload"

@@ -194,8 +194,9 @@ def ui_diagnostics(attachments):
 
 
 def partial_manifest():
+    paths = [path for group in ("screenshots", "diagnostics") for path in (ASSEMBLED / group).rglob("*") if path.is_file()]
     files = {path.relative_to(ASSEMBLED).as_posix(): {"bytes": path.stat().st_size, "sha256": sha(path)}
-             for path in sorted(ASSEMBLED.rglob("*")) if path.is_file()}
+             for path in sorted(paths)}
     if not files:
         return
     value = {
