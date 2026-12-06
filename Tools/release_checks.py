@@ -96,61 +96,67 @@ def value(bundle, mac):
         return plistlib.load(stream)
 
 
-def validate(mac, ios):
-    facts = {}
+def validate(label, path):
+    app = Path(path)
+    is_mac = label == "macOS"
     source = json.loads((INPUTS / "input-hashes.json").read_text())
-    for label, app, is_mac in (("macOS", Path(mac), True), ("iOS-iPadOS", Path(ios), False)):
-        info = value(app, is_mac)
-        if info["CFBundleIdentifier"] != "hu.ilei.parolu.app":
-            raise RuntimeError("Unexpected application bundle ID.")
-        base = app / "Contents" if is_mac else app
-        extension = base / "PlugIns/Vera.appex"
-        voice = value(extension, is_mac)
-        if (voice["CFBundleIdentifier"] != "hu.ilei.parolu.app.vera"
-                or voice["CFBundleShortVersionString"] != info["CFBundleShortVersionString"]
-                or voice["CFBundleVersion"] != info["CFBundleVersion"]):
-            raise RuntimeError("The packaged Vera provider metadata does not match the app.")
-        binary = base / "MacOS/Parolu" if is_mac else base / "Parolu"
-        slices = command("lipo", "-archs", str(binary)).split()
-        if slices != ["arm64"]:
-            raise RuntimeError(f"Unexpected {label} architectures: {slices}")
-        platform = command("xcrun", "vtool", "-show-build", str(binary))
-        if ("platform MACOS" if is_mac else "platform IOS") not in platform or "IOSSIMULATOR" in platform:
-            raise RuntimeError(f"Incorrect Mach-O platform for {label}.")
-        families = info.get("UIDeviceFamily", [])
-        if not is_mac and sorted(families) != [1, 2]:
-            raise RuntimeError("The device app must support both iPhone and iPad.")
-        resources = base / "Resources" if is_mac else base
-        extension_resources = extension / "Contents/Resources" if is_mac else extension
-        for location in (resources, extension_resources):
-            for name in ("vera.onnx", "vera.onnx.json"):
-                relative = f"Runtime/{name}"
-                if sha(location / relative) != source[relative]:
-                    raise RuntimeError(f"{label} embedded Vera hash mismatch: {relative}")
-        for relative in (key for key in source if key.startswith("Books/") or key.endswith("epo.traineddata")):
-            if sha(resources / relative) != source[relative]:
-                raise RuntimeError(f"{label} embedded resource mismatch: {relative}")
-        icon_info = "CFBundleIconName" if is_mac else "CFBundleIcons"
-        if not (info.get(icon_info) or info.get("CFBundleIconFile")):
-            raise RuntimeError(f"Missing {label} app icon.")
-        if is_mac:
-            if not (base / "Frameworks/libonnxruntime.dylib").is_file():
-                raise RuntimeError("Missing packaged macOS ONNX Runtime.")
-            subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
-        else:
-            for executable in (binary, extension / "Vera"):
-                symbols = command("nm", "-U", str(executable))
-                if "_OrtGetApiBase" not in symbols or "onnxruntime.framework" in command("otool", "-L", str(executable)):
-                    raise RuntimeError(f"iOS ONNX Runtime is not statically present in {executable.name}.")
-        facts[label] = {"architectures": slices, "families": families, "logicalVersion": info["CFBundleShortVersionString"],
-                        "buildVersion": info["CFBundleVersion"], "machO": platform, "signed": "ad hoc" if is_mac else "unsigned"}
-    versions = {(item["logicalVersion"], item["buildVersion"]) for item in facts.values()}
-    if len(versions) != 1:
-        raise RuntimeError("Application package versions differ.")
-    (BUILD / "bundle-facts.json").write_text(json.dumps(facts, indent=2))
+    info = value(app, is_mac)
+    if info["CFBundleIdentifier"] != "hu.ilei.parolu.app":
+        raise RuntimeError("Unexpected application bundle ID.")
+    base = app / "Contents" if is_mac else app
+    extension = base / "PlugIns/Vera.appex"
+    voice = value(extension, is_mac)
+    if (voice["CFBundleIdentifier"] != "hu.ilei.parolu.app.vera"
+            or voice["CFBundleShortVersionString"] != info["CFBundleShortVersionString"]
+            or voice["CFBundleVersion"] != info["CFBundleVersion"]):
+        raise RuntimeError("The packaged Vera provider metadata does not match the app.")
+    binary = base / "MacOS/Parolu" if is_mac else base / "Parolu"
+    slices = command("lipo", "-archs", str(binary)).split()
+    if slices != ["arm64"]:
+        raise RuntimeError(f"Unexpected {label} architectures: {slices}")
+    platform = command("xcrun", "vtool", "-show-build", str(binary))
+    if ("platform MACOS" if is_mac else "platform IOS") not in platform or "IOSSIMULATOR" in platform:
+        raise RuntimeError(f"Incorrect Mach-O platform for {label}.")
+    families = info.get("UIDeviceFamily", [])
+    if not is_mac and sorted(families) != [1, 2]:
+        raise RuntimeError("The device app must support both iPhone and iPad.")
+    resources = base / "Resources" if is_mac else base
+    extension_resources = extension / "Contents/Resources" if is_mac else extension
+    for location in (resources, extension_resources):
+        for name in ("vera.onnx", "vera.onnx.json"):
+            relative = f"Runtime/{name}"
+            if sha(location / relative) != source[relative]:
+                raise RuntimeError(f"{label} embedded Vera hash mismatch: {relative}")
+    for relative in (key for key in source if key.startswith("Books/") or key.endswith("epo.traineddata")):
+        if sha(resources / relative) != source[relative]:
+            raise RuntimeError(f"{label} embedded resource mismatch: {relative}")
+    icon_info = "CFBundleIconName" if is_mac else "CFBundleIcons"
+    if not (info.get(icon_info) or info.get("CFBundleIconFile")):
+        raise RuntimeError(f"Missing {label} app icon.")
+    if is_mac:
+        if not (base / "Frameworks/libonnxruntime.dylib").is_file():
+            raise RuntimeError("Missing packaged macOS ONNX Runtime.")
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
+    else:
+        for executable in (binary, extension / "Vera"):
+            symbols = command("nm", "-U", str(executable))
+            if "_OrtGetApiBase" not in symbols or "onnxruntime.framework" in command("otool", "-L", str(executable)):
+                raise RuntimeError(f"iOS ONNX Runtime is not statically present in {executable.name}.")
+    facts = {"architectures": slices, "families": families, "logicalVersion": info["CFBundleShortVersionString"],
+             "buildVersion": info["CFBundleVersion"], "machO": platform, "signed": "ad hoc" if is_mac else "unsigned"}
+    (BUILD / f"bundle-{label}.json").write_text(json.dumps(facts, indent=2))
+
+
+def bundle_facts():
+    return {path.stem.removeprefix("bundle-"): json.loads(path.read_text())
+            for path in BUILD.glob("bundle-*.json")}
 
 
 def manifest():
+    facts = bundle_facts()
+    versions = {(item["logicalVersion"], item["buildVersion"]) for item in facts.values()}
+    if set(facts) != {"macOS", "iOS-iPadOS"} or len(versions) != 1:
+        raise RuntimeError("Both application packages must be validated and share the same version.")
     source = json.loads((INPUTS / "input-hashes.json").read_text())
     files = {path.relative_to(ASSEMBLED).as_posix(): {"bytes": path.stat().st_size, "sha256": sha(path)}
              for path in sorted(ASSEMBLED.rglob("*")) if path.is_file()}
@@ -160,7 +166,7 @@ def manifest():
         "runID": os.environ.get("GITHUB_RUN_ID"),
         "runner": command("sw_vers"),
         "xcode": (BUILD / "xcode.txt").read_text().strip(),
-        "bundles": json.loads((BUILD / "bundle-facts.json").read_text()),
+        "bundles": facts,
         "modelSourceSHA256": {name: digest for name, digest in source.items() if name.startswith("Runtime/vera.")},
         "configuration": "Release",
         "screenshots": "Debug, native XCUITest attachments, same source revision",
@@ -194,7 +200,14 @@ def ui_diagnostics(attachments):
 
 
 def partial_manifest():
+    checks = dict(line.split("\t", 1) for line in (BUILD / "checks.tsv").read_text().splitlines())
+    facts = bundle_facts()
+    verified = {platform: package for platform, result, package in (
+        ("macOS", "packagedMacLaunch", "Parolu-macOS.dmg"),
+        ("iOS-iPadOS", "packagedMobileValidation", "Parolu-iOS-iPadOS.ipa"),
+    ) if platform in facts and checks.get(result) == "passed"}
     paths = [path for group in ("screenshots", "diagnostics") for path in (ASSEMBLED / group).rglob("*") if path.is_file()]
+    paths.extend(ASSEMBLED / name for name in verified.values())
     files = {path.relative_to(ASSEMBLED).as_posix(): {"bytes": path.stat().st_size, "sha256": sha(path)}
              for path in sorted(paths)}
     if not files:
@@ -204,8 +217,10 @@ def partial_manifest():
         "runID": os.environ.get("GITHUB_RUN_ID"),
         "runner": command("sw_vers"),
         "xcode": (BUILD / "xcode.txt").read_text().strip(),
-        "configuration": "Debug",
-        "verification": dict(line.split("\t", 1) for line in (BUILD / "checks.tsv").read_text().splitlines()),
+        "configuration": "Release" if verified else "Debug",
+        "screenshots": "Debug, native XCUITest attachments, same source revision",
+        "bundles": {platform: facts[platform] for platform in verified},
+        "verification": checks,
         "files": files,
         "partial": True,
     }

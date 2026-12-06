@@ -78,6 +78,37 @@ struct ReaderText: NSViewRepresentable {
 #else
 import UIKit
 
+private final class ReaderLayoutManager: NSLayoutManager {
+    private var spokenRange: NSRange?
+
+    func showSpokenRange(_ range: NSRange?) {
+        let previous = spokenRange
+        spokenRange = range
+        let bounds = NSRange(location: 0, length: textStorage?.length ?? 0)
+        if let previous {
+            let dirty = NSIntersectionRange(previous, bounds)
+            if dirty.length > 0 { invalidateDisplay(forCharacterRange: dirty) }
+        }
+        if let range { invalidateDisplay(forCharacterRange: range) }
+    }
+
+    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+        guard let spokenRange, NSMaxRange(spokenRange) <= (textStorage?.length ?? 0),
+              let container = textContainers.first, let context = UIGraphicsGetCurrentContext() else { return }
+        let spokenGlyphs = glyphRange(forCharacterRange: spokenRange, actualCharacterRange: nil)
+        let visible = NSIntersectionRange(spokenGlyphs, glyphsToShow)
+        guard visible.length > 0 else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.setFillColor(UIColor.systemYellow.withAlphaComponent(0.35).cgColor)
+        enumerateEnclosingRects(forGlyphRange: visible, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+                                in: container) { rect, _ in
+            context.fill(rect.offsetBy(dx: origin.x, dy: origin.y))
+        }
+    }
+}
+
 struct ReaderText: UIViewRepresentable {
     @ObservedObject var model: AppModel
     let highlight: NSRange?
@@ -98,7 +129,13 @@ struct ReaderText: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> UITextView {
-        let view = UITextView(usingTextLayoutManager: false)
+        let storage = NSTextStorage()
+        let layout = ReaderLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        storage.addLayoutManager(layout)
+        layout.addTextContainer(container)
+        let view = UITextView(frame: .zero, textContainer: container)
         view.delegate = context.coordinator
         view.textColor = .label
         view.backgroundColor = .clear
@@ -122,11 +159,9 @@ struct ReaderText: UIViewRepresentable {
         view.isEditable = model.book.canEdit
         let bounds = NSRange(location: 0, length: view.text.utf16.count)
         if coordinator.highlight != highlight || changed {
-            view.layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: bounds)
-            if let highlight, NSMaxRange(highlight) <= bounds.length {
-                view.layoutManager.addTemporaryAttribute(.backgroundColor, value: UIColor.systemYellow.withAlphaComponent(0.35), forCharacterRange: highlight)
-                view.scrollRangeToVisible(highlight)
-            }
+            let visible = highlight.flatMap { $0.length > 0 && NSMaxRange($0) <= bounds.length ? $0 : nil }
+            (view.layoutManager as? ReaderLayoutManager)?.showSpokenRange(visible)
+            if let visible { view.scrollRangeToVisible(visible) }
             coordinator.highlight = highlight
         }
         if let focus = model.focusRange, focus != coordinator.focus, NSMaxRange(focus) <= bounds.length {

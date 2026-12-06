@@ -51,11 +51,11 @@ grep -E '(Test Case .* passed|Executed [0-9]+ tests)' "$build/mac-core.log" | cu
 mark macOSCore passed
 
 capture() {
-  local platform="$1" scheme="$2" destination="$3" test="$4" derived="$5"
+  local platform="$1" scheme="$2" destination="$3" test="$4" derived="$5" action="$6"
   local result="$build/$platform.xcresult"
   if xcodebuild "${common[@]}" -scheme "$scheme" -configuration Debug -destination "$destination" -derivedDataPath "$derived" \
     -only-testing:"$test" -parallel-testing-enabled NO -resultBundlePath "$result" \
-    test CODE_SIGNING_ALLOWED=NO > "$build/$platform.log" 2>&1; then
+    "$action" CODE_SIGNING_ALLOWED=NO > "$build/$platform.log" 2>&1; then
     :
   else
     diagnose "$build/$platform.log"
@@ -74,72 +74,84 @@ capture() {
   python3 Tools/release_checks.py screenshots "$platform" "$attachments" || return 1
   mark "$platform" passed
 }
+mac_ui_failed=0
+capture macOS Parolu-macOS 'platform=macOS,arch=arm64' ParoluMacUI "$build/mac-tests" test || mac_ui_failed=1
 ui_failed=0
-capture macOS Parolu-macOS 'platform=macOS,arch=arm64' ParoluMacUI "$build/mac-tests" || ui_failed=1
-python3 Tools/release_checks.py destinations > "$build/sim-destinations.tsv"
-while IFS=$'\t' read -r platform device name; do
-  printf '%s destination: %s (%s)\n' "$platform" "$name" "$device"
-  if ! xcrun simctl boot "$device" && ! xcrun simctl list devices booted | grep -q "$device"; then
-    mark "$platform" simulator-boot-failed
-    ui_failed=1
-    continue
-  fi
-  if ! xcrun simctl bootstatus "$device" -b; then
-    mark "$platform" simulator-boot-failed
-    ui_failed=1
-    continue
-  fi
-  xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState discharging --batteryLevel 100 || true
-  capture "$platform" Parolu-iOS "platform=iOS Simulator,id=$device" ParoluMobileUI "$build/mobile-tests" || ui_failed=1
-  xcrun simctl shutdown "$device" || true
-done < "$build/sim-destinations.tsv"
-if [[ "$ui_failed" == 1 ]]; then
-  python3 Tools/release_checks.py partial-manifest
-  exit 1
+if xcodebuild "${common[@]}" -scheme Parolu-iOS -configuration Debug -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath "$build/mobile-tests" -only-testing:ParoluMobileUI build-for-testing \
+  ARCHS=arm64 CODE_SIGNING_ALLOWED=NO > "$build/mobile-simulator.log" 2>&1; then
+  python3 Tools/release_checks.py destinations > "$build/sim-destinations.tsv"
+  while IFS=$'\t' read -r platform device name; do
+    printf '%s destination: %s (%s)\n' "$platform" "$name" "$device"
+    if ! xcrun simctl boot "$device" && ! xcrun simctl list devices booted | grep -q "$device"; then
+      mark "$platform" simulator-boot-failed
+      ui_failed=1
+      continue
+    fi
+    if ! xcrun simctl bootstatus "$device" -b; then
+      mark "$platform" simulator-boot-failed
+      ui_failed=1
+      continue
+    fi
+    xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState discharging --batteryLevel 100 || true
+    capture "$platform" Parolu-iOS "platform=iOS Simulator,id=$device" ParoluMobileUI "$build/mobile-tests" test-without-building || ui_failed=1
+    xcrun simctl shutdown "$device" || true
+  done < "$build/sim-destinations.tsv"
+else
+  diagnose "$build/mobile-simulator.log"
+  mark iPhone simulator-build-failed
+  mark iPad simulator-build-failed
+  ui_failed=1
 fi
 
-xcodebuild "${common[@]}" -scheme Parolu-macOS -configuration Release -destination 'generic/platform=macOS' \
-  -derivedDataPath "$build/mac-release" build CODE_SIGNING_ALLOWED=NO > "$build/mac-release.log" 2>&1 || {
-    diagnose "$build/mac-release.log"; exit 1;
-  }
-xcodebuild "${common[@]}" -scheme Parolu-iOS -configuration Release -destination 'generic/platform=iOS' \
-  -derivedDataPath "$build/mobile-release" build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO > "$build/mobile-release.log" 2>&1 || {
-    diagnose "$build/mobile-release.log"; exit 1;
-  }
+if [[ "$mac_ui_failed" == 0 ]]; then
+  xcodebuild "${common[@]}" -scheme Parolu-macOS -configuration Release -destination 'generic/platform=macOS' \
+    -derivedDataPath "$build/mac-release" build CODE_SIGNING_ALLOWED=NO > "$build/mac-release.log" 2>&1 || {
+      diagnose "$build/mac-release.log"; exit 1;
+    }
+  mac="$build/mac-release/Build/Products/Release/Parolu.app"
+  codesign --force --sign - "$mac/Contents/Frameworks/libonnxruntime.dylib"
+  codesign --force --sign - --entitlements Config/VeraMac.entitlements "$mac/Contents/PlugIns/Vera.appex"
+  codesign --force --sign - "$mac"
+  codesign --verify --deep --strict --verbose=2 "$mac"
+  stage="$build/dmg-root"
+  mkdir "$stage"
+  ditto "$mac" "$stage/Parolu.app"
+  ln -s /Applications "$stage/Applications"
+  hdiutil create -quiet -volname 'Parolu!' -srcfolder "$stage" -fs HFS+ -format UDZO "$out/Parolu-macOS.dmg"
+  mount="$build/dmg-mounted"
+  mkdir "$mount"
+  hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$out/Parolu-macOS.dmg"
+  python3 Tools/release_checks.py validate macOS "$mount/Parolu.app"
 
-mac="$build/mac-release/Build/Products/Release/Parolu.app"
-mobile="$build/mobile-release/Build/Products/Release-iphoneos/Parolu.app"
-codesign --force --sign - "$mac/Contents/Frameworks/libonnxruntime.dylib"
-codesign --force --sign - --entitlements Config/VeraMac.entitlements "$mac/Contents/PlugIns/Vera.appex"
-codesign --force --sign - "$mac"
-codesign --verify --deep --strict --verbose=2 "$mac"
-stage="$build/dmg-root"
-mkdir "$stage"
-ditto "$mac" "$stage/Parolu.app"
-ln -s /Applications "$stage/Applications"
-hdiutil create -quiet -volname 'Parolu!' -srcfolder "$stage" -fs HFS+ -format UDZO "$out/Parolu-macOS.dmg"
-mount="$build/dmg-mounted"
-mkdir "$mount"
-hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$out/Parolu-macOS.dmg"
-
-payload="$build/ipa-root/Payload"
-mkdir -p "$payload"
-ditto "$mobile" "$payload/Parolu.app"
-ditto -c -k --keepParent "$payload" "$out/Parolu-iOS-iPadOS.ipa"
-# Re-extract the produced IPA so validation uses the actual ZIP rather than the staged app.
-mkdir "$build/ipa-verify"
-ditto -x -k "$out/Parolu-iOS-iPadOS.ipa" "$build/ipa-verify"
-python3 Tools/release_checks.py validate "$mount/Parolu.app" "$build/ipa-verify/Payload/Parolu.app"
-
-exe="$mount/Parolu.app/Contents/MacOS/Parolu"
-"$exe" --parolu-ui-test > "$build/packaged-app.log" 2>&1 &
-app_pid=$!
-sleep 4
-if ! kill -0 "$app_pid" 2>/dev/null; then
-  cat "$build/packaged-app.log"
-  exit 1
+  exe="$mount/Parolu.app/Contents/MacOS/Parolu"
+  "$exe" --parolu-ui-test > "$build/packaged-app.log" 2>&1 &
+  app_pid=$!
+  sleep 4
+  if ! kill -0 "$app_pid" 2>/dev/null; then
+    cat "$build/packaged-app.log"
+    exit 1
+  fi
+  kill -TERM "$app_pid"
+  wait "$app_pid" || true
+  mark packagedMacLaunch passed
 fi
-kill -TERM "$app_pid"
-wait "$app_pid" || true
-mark packagedMacLaunch passed
+
+if [[ "$ui_failed" == 0 ]]; then
+  xcodebuild "${common[@]}" -scheme Parolu-iOS -configuration Release -destination 'generic/platform=iOS' \
+    -derivedDataPath "$build/mobile-release" build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO > "$build/mobile-release.log" 2>&1 || {
+      diagnose "$build/mobile-release.log"; exit 1;
+    }
+  mobile="$build/mobile-release/Build/Products/Release-iphoneos/Parolu.app"
+  payload="$build/ipa-root/Payload"
+  mkdir -p "$payload"
+  ditto "$mobile" "$payload/Parolu.app"
+  ditto -c -k --keepParent "$payload" "$out/Parolu-iOS-iPadOS.ipa"
+  # Re-extract the produced IPA so validation uses the actual ZIP rather than the staged app.
+  mkdir "$build/ipa-verify"
+  ditto -x -k "$out/Parolu-iOS-iPadOS.ipa" "$build/ipa-verify"
+  python3 Tools/release_checks.py validate iOS-iPadOS "$build/ipa-verify/Payload/Parolu.app"
+  mark packagedMobileValidation passed
+fi
+if [[ "$mac_ui_failed" != 0 || "$ui_failed" != 0 ]]; then exit 1; fi
 python3 Tools/release_checks.py manifest

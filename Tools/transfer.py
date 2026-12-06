@@ -220,7 +220,7 @@ def retrieve(repository: str, run_id: str, commit: str) -> None:
             raise RuntimeError(f"File checksum or size mismatch: {name}")
     dist = ROOT / "DIST"
     expected = {"Parolu-macOS.dmg", "Parolu-iOS-iPadOS.ipa"}
-    if not expected.issubset(manifest["files"]):
+    if run_info["conclusion"] != "success" or manifest.get("partial") or not expected.issubset(manifest["files"]):
         print(f"Partial build retained at {result}", file=sys.stderr)
         return
     if dist.exists():
