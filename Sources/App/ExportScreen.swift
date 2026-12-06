@@ -49,9 +49,8 @@ struct ExportScreen: View {
                         Button("Nuligi generadon", role: .cancel, action: model.cancelExport)
                     } else {
                         IconAction(icon: "export", title: "Generi sonlibron", english: "Generate audiobook",
-                                   showHelp: model.preferences.showTooltips, emphasized: true, action: generate)
+                                   showHelp: model.preferences.showTooltips, emphasized: true, alwaysShowsTitle: true, action: generate)
                             .disabled(selected.isEmpty)
-                        Text("Generi sonlibron").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
                     }
                 }.frame(maxWidth: 850).padding(16)
             }

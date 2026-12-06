@@ -14,11 +14,12 @@ struct IconAction: View {
     let english: String
     let showHelp: Bool
     var emphasized = false
+    var alwaysShowsTitle = false
     var action: () -> Void
 
     private var caption: String {
         #if os(iOS)
-        sizeClass == .compact ? "" : title
+        sizeClass == .compact && !alwaysShowsTitle ? "" : title
         #else
         title
         #endif
