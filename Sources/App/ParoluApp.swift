@@ -143,6 +143,7 @@ private struct Workspace: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 3)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
