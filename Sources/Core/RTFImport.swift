@@ -39,7 +39,13 @@ enum RTFImport {
             guard match.range(at: 1).location != NSNotFound else { continue }
             let word = rtf.slice(match.range(at: 1))
             let parameter = match.range(at: 2).location == NSNotFound ? nil : Int(rtf.slice(match.range(at: 2)))
-            if word == "bin", let parameter, parameter > 0 { ignoreBinaryUntil = NSMaxRange(match.range) + parameter }
+            if word == "bin" {
+                let content = NSMaxRange(match.range)
+                guard let parameter, parameter >= 0, parameter <= rtf.utf16.count - content else {
+                    throw ParoluError("La binara enhavo de la RTF-dokumento ne validas.")
+                }
+                ignoreBinaryUntil = content + parameter
+            }
             guard depth == 1 else { continue }
             switch word {
             case "pard": style = 0; direct = nil

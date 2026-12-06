@@ -7,6 +7,8 @@ enum PDFImport {
     private struct Word {
         let text: String
         let box: CGRect
+        var block = 0
+        var line = 0
     }
 
     static func read(_ url: URL, title: String, progress: (String) -> Void) throws -> Book {
@@ -29,7 +31,7 @@ enum PDFImport {
                 progress("Rekonado de teksto · paĝo \(index + 1) / \(pdf.pageCount)")
                 if ocr == nil { ocr = try OCR() }
                 let raster = try ocr!.recognize(reference, size: box.size)
-                if nativeText.isEmpty { return rows(raster) }
+                if nativeText.isEmpty { return rasterParagraphs(raster) }
                 let providerText = page.string ?? ""
                 let words = TextPipeline.regex(#"[^\s]+"#).matches(in: providerText,
                     range: NSRange(location: 0, length: providerText.utf16.count))
@@ -39,7 +41,7 @@ enum PDFImport {
                     guard bounds.width > 0, bounds.height > 0 else { return nil }
                     return Word(text: providerText.slice(match.range), box: bounds.offsetBy(dx: -box.minX, dy: -box.minY))
                 }
-                if native.isEmpty { return [nativeText] + rows(raster) }
+                if native.isEmpty { return [nativeText] + rasterParagraphs(raster) }
                 let extra = raster.filter { word in
                     !native.contains { known in
                         let overlap = known.box.intersection(word.box)
@@ -51,13 +53,50 @@ enum PDFImport {
                     }
                 }
                 if extra.isEmpty { return nativeText.lineNormalized.components(separatedBy: "\n\n") }
-                return rows(native + extra)
+                return mixedRows(native: native, recognized: raster, extra: extra)
             }
             if !paragraphs.isEmpty {
                 book.chapters.append(Chapter(title: "Paĝo \(index + 1)", paragraphs: paragraphs, page: index + 1))
             }
         }
         return book
+    }
+
+    private static func rasterParagraphs(_ words: [Word]) -> [String] {
+        var paragraphs = [String]()
+        var previousBlock: Int?
+        var previousLine: Int?
+        for word in words {
+            if word.block != previousBlock {
+                paragraphs.append(word.text)
+            } else {
+                let separator = word.line == previousLine ? " " : "\n"
+                paragraphs[paragraphs.count - 1] += separator + word.text
+            }
+            previousBlock = word.block
+            previousLine = word.line
+        }
+        return paragraphs
+    }
+
+    private static func mixedRows(native: [Word], recognized: [Word], extra: [Word]) -> [String] {
+        let blocks = Dictionary(grouping: recognized, by: \.block)
+        var merged = Dictionary(grouping: extra, by: \.block)
+        let boxes = blocks.mapValues { $0.reduce(CGRect.null) { $0.union($1.box) } }
+        var outside = [Word]()
+        for word in native {
+            let candidates = boxes.filter { $0.value.insetBy(dx: -8, dy: -3).intersects(word.box) }.sorted { $0.key < $1.key }
+            if let candidate = candidates.max(by: { a, b in
+                let left = a.value.intersection(word.box)
+                let right = b.value.intersection(word.box)
+                return (left.isNull ? 0 : left.width * left.height) < (right.isNull ? 0 : right.width * right.height)
+            }) { merged[candidate.key, default: []].append(word) }
+            else { outside.append(word) }
+        }
+        guard let top = boxes.values.map(\.maxY).max() else { return rows(native + extra) }
+        let before = outside.filter { $0.box.midY >= top }
+        let after = outside.filter { $0.box.midY < top }
+        return rows(before) + merged.keys.sorted().flatMap { rows(merged[$0, default: []]) } + rows(after)
     }
 
     private static func rows(_ words: [Word]) -> [String] {
@@ -155,16 +194,21 @@ enum PDFImport {
             defer { TessResultIteratorDelete(iterator) }
             let level = RIL_WORD
             var lines = [Word]()
+            var block = 0
+            var line = 0
             repeat {
+                guard let position = TessResultIteratorGetPageIterator(iterator) else { continue }
+                if TessPageIteratorIsAtBeginningOf(position, RIL_BLOCK) != 0 { block += 1 }
+                if TessPageIteratorIsAtBeginningOf(position, RIL_TEXTLINE) != 0 { line += 1 }
                 guard let output = TessResultIteratorGetUTF8Text(iterator, level) else { continue }
                 let text = String(cString: output).trimmed
                 TessDeleteText(output)
-                guard !text.isEmpty, let position = TessResultIteratorGetPageIterator(iterator) else { continue }
+                guard !text.isEmpty else { continue }
                 var (left, top, right, bottom): (Int32, Int32, Int32, Int32) = (0, 0, 0, 0)
                 guard TessPageIteratorBoundingBox(position, level, &left, &top, &right, &bottom) != 0 else { continue }
                 let rect = CGRect(x: CGFloat(left) / scale, y: CGFloat(Int32(height) - bottom) / scale,
                                   width: CGFloat(right - left) / scale, height: CGFloat(bottom - top) / scale)
-                lines.append(Word(text: text, box: rect))
+                lines.append(Word(text: text, box: rect, block: block, line: line))
             } while TessResultIteratorNext(iterator, level) != 0
             return lines
         }

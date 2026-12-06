@@ -14,6 +14,7 @@ struct ReaderScreen: View {
     @State private var showContents = false
     @State private var showPage = false
     @State private var page = ""
+    @State private var dragProgress: Double?
 
     var body: some View {
         VStack(spacing: 12) {
@@ -138,14 +139,17 @@ struct ReaderScreen: View {
             }.frame(height: 32).accessibilityHidden(true)
             if playback.fileTitle == nil, !model.map.text.isEmpty {
                 HStack {
-                    Slider(value: Binding(get: { Double(model.book.position) / Double(model.map.text.utf16.count) }, set: { fraction in
-                        let active = playback.status == .playing || playback.status == .preparing
-                        playback.stop()
-                        let offset = Int(fraction * Double(model.map.text.utf16.count))
-                        model.move(to: TextPipeline.readingStart(model.map.text, at: offset))
-                        if active { model.play() }
-                    }), in: 0...1).accessibilityLabel("Pozicio en la dokumento")
-                    Text((Double(model.book.position) / Double(model.map.text.utf16.count)).formatted(.percent.precision(.fractionLength(0))))
+                    Slider(value: Binding(get: { dragProgress ?? readingProgress }, set: { fraction in
+                        if dragProgress == nil { seekDocument(fraction) }
+                        else { dragProgress = fraction }
+                    }), in: 0...1, onEditingChanged: { editing in
+                        if editing { dragProgress = readingProgress }
+                        else if let fraction = dragProgress {
+                            dragProgress = nil
+                            seekDocument(fraction)
+                        }
+                    }).accessibilityLabel("Pozicio en la dokumento")
+                    Text((dragProgress ?? readingProgress).formatted(.percent.precision(.fractionLength(0))))
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
@@ -173,6 +177,19 @@ struct ReaderScreen: View {
         .padding(10)
         .background(Palette.card, in: RoundedRectangle(cornerRadius: 13))
         .padding(.horizontal)
+    }
+
+    private var readingProgress: Double {
+        Double(model.book.position) / Double(max(1, model.map.text.utf16.count))
+    }
+
+    private func seekDocument(_ fraction: Double) {
+        let active = playback.status == .playing || playback.status == .preparing
+        let offset = Int(fraction * Double(model.map.text.utf16.count))
+        let start = model.map.index(at: offset).map { model.map.sentences[$0].range.location } ?? offset
+        playback.stop()
+        model.move(to: start)
+        if active { model.play() }
     }
 
     private var mapEmpty: Bool { model.map.text.trimmed.isEmpty }

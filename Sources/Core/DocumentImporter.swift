@@ -162,7 +162,7 @@ enum DocumentImporter {
         })
     }
 
-    private static func html(_ markup: String, title: String, spine: Bool = false) throws -> (book: Book, anchors: [String: (Int, Int)]) {
+    private static func html(_ markup: String, title: String, spine: Bool = false, boundaries: [String: String] = [:]) throws -> (book: Book, anchors: [String: (Int, Int)]) {
         let doc = try SwiftSoup.parse(markup)
         try doc.select("script,style,form,button,svg,noscript").remove()
         if !spine {
@@ -209,13 +209,24 @@ enum DocumentImporter {
             let type = try element.attr("epub:type") + " " + element.attr("role")
             let isNote = type.split(whereSeparator: \.isWhitespace).contains { notes.contains(String($0)) }
             let insideNote = inNote || isNote
+            let id = try element.attr("id")
+            let namedBoundary = headingText ? nil : boundaries[id]
+            if let namedBoundary {
+                flush()
+                if chapters[chapters.count - 1].paragraphs.isEmpty {
+                    chapters[chapters.count - 1].title = namedBoundary
+                } else {
+                    chapters.append(Chapter(title: namedBoundary))
+                    length = 0
+                }
+            }
             if (1...6).contains(level), !headingText {
                 flush()
                 let heading = clean(try element.text())
                 guard !heading.isEmpty else { return }
-                if !insideNote {
+                if !insideNote || namedBoundary != nil {
                     if chapters[chapters.count - 1].paragraphs.isEmpty {
-                        chapters[chapters.count - 1].title = heading
+                        chapters[chapters.count - 1].title = namedBoundary ?? heading
                         chapters[chapters.count - 1].level = level
                     } else {
                         chapters.append(Chapter(title: heading, level: level))
@@ -265,59 +276,90 @@ enum DocumentImporter {
         let coverItem = manifest.first { $0.attributes["properties"]?.split(separator: " ").contains("cover-image") == true } ?? coverID.flatMap { items[$0] }
         if let href = coverItem?.attributes["href"], let path = relative(href, to: root) { book.cover = try entry(path, from: archive) }
 
-        let spine = package.first("spine")
+        guard let spine = package.first("spine") else { throw ParoluError("Mankas la EPUB-legordo.") }
+        struct Navigation {
+            let title: String
+            let target: String?
+            let children: [Navigation]
+        }
+        func target(_ href: String, relativeTo base: String) -> String? {
+            let pieces = href.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+            guard let first = pieces.first else { return nil }
+            let path = first.isEmpty ? base : relative(String(first), to: base)
+            let anchor = pieces.count == 2 ? "#" + (String(pieces[1]).removingPercentEncoding ?? String(pieces[1])) : ""
+            return path.map { $0 + anchor }
+        }
+        var navigation = [Navigation]()
+        let nav = manifest.first { $0.attributes["properties"]?.split(separator: " ").contains("nav") == true }
+        if let href = nav?.attributes["href"], let path = relative(href, to: root), let data = try entry(path, from: archive) {
+            let doc = try SwiftSoup.parse(decode(data))
+            let navs = try doc.select("nav").array()
+            let toc = try navs.first {
+                try $0.attr("epub:type").split(separator: " ").contains("toc") || $0.attr("role") == "doc-toc"
+            } ?? navs.first
+            func entries(_ list: Element?, depth: Int = 0) throws -> [Navigation] {
+                guard let list, depth < 128 else { return [] }
+                return try list.children().array().filter { $0.tagName() == "li" }.compactMap { item in
+                    let children = item.children().array()
+                    let nested = try entries(children.first { $0.tagName() == "ol" }, depth: depth + 1)
+                    guard let label = children.first(where: { $0.tagName() == "a" || $0.tagName() == "span" }) else { return nil }
+                    return Navigation(title: try label.text(), target: target(try label.attr("href"), relativeTo: path), children: nested)
+                }
+            }
+            navigation = try entries(toc?.select("ol").first())
+            if navigation.isEmpty, let toc {
+                navigation = try toc.select("a[href]").array().map {
+                    Navigation(title: try $0.text(), target: target(try $0.attr("href"), relativeTo: path), children: [])
+                }
+            }
+        }
+        let ncx = spine.attributes["toc"].flatMap { items[$0] } ?? manifest.first { $0.attributes["media-type"] == "application/x-dtbncx+xml" }
+        if navigation.isEmpty, let href = ncx?.attributes["href"], let path = relative(href, to: root), let doc = try xml(path, from: archive) {
+            func entries(_ nodes: [XMLPart]) -> [Navigation] {
+                nodes.filter { $0.name == "navPoint" }.map { node in
+                    let href = node.children.first(where: { $0.name == "content" })?.attributes["src"]
+                    let name = node.children.first { $0.name == "navLabel" }?.first("text")?.text.trimmed ?? "Ĉapitro"
+                    return Navigation(title: name, target: href.flatMap { target($0, relativeTo: path) }, children: entries(node.children))
+                }
+            }
+            navigation = entries(doc.first("navMap")?.children ?? [])
+        }
+        var labels = [String: String]()
+        func gather(_ entries: [Navigation]) {
+            for entry in entries {
+                if let key = entry.target, labels[key] == nil { labels[key] = entry.title }
+                gather(entry.children)
+            }
+        }
+        gather(navigation)
         var anchors = [String: (Int, Int)]()
-        for item in spine?.children ?? [] {
+        for item in spine.children where item.name == "itemref" {
             try Task.checkCancellation()
             if item.attributes["linear"] == "no" { continue }
             guard let id = item.attributes["idref"], let href = items[id]?.attributes["href"],
                   let path = relative(href, to: root) else { throw ParoluError("La EPUB-legordo estas difektita.") }
             guard let data = try entry(path, from: archive) else { throw ParoluError("Mankas EPUB-ĉapitro.") }
             let start = book.chapters.count
-            let parsed = try html(decode(data), title: "Ĉapitro \(start + 1)", spine: true)
+            let pathPrefix = path + "#"
+            let boundaries = Dictionary(uniqueKeysWithValues: labels.filter { $0.key.hasPrefix(pathPrefix) }
+                .map { (String($0.key.dropFirst(pathPrefix.count)), $0.value) })
+            let parsed = try html(decode(data), title: labels[path] ?? "Ĉapitro \(start + 1)", spine: true, boundaries: boundaries)
             guard parsed.book.chapters.contains(where: { !$0.text.trimmed.isEmpty }) else { continue }
             anchors[path] = (start, 0)
-            for (key, value) in parsed.anchors { anchors[path + "#" + key] = (start + value.0, value.1) }
-            book.chapters += parsed.book.chapters
+            for (key, value) in parsed.anchors { anchors[pathPrefix + key] = (start + value.0, value.1) }
+            var chapters = parsed.book.chapters
+            if let title = labels[path] { chapters[0].title = title }
+            book.chapters += chapters
         }
-
-        func resolve(_ href: String, from base: String) -> (Int, Int)? {
-            let pieces = href.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
-            guard let path = relative(String(pieces[0]), to: base) else { return nil }
-            let anchor = pieces.count == 2 ? "#" + (String(pieces[1]).removingPercentEncoding ?? String(pieces[1])) : ""
-            return anchors[path + anchor] ?? anchors[path]
-        }
-
-        let nav = manifest.first { $0.attributes["properties"]?.split(separator: " ").contains("nav") == true }
-        if let href = nav?.attributes["href"], let path = relative(href, to: root), let data = try entry(path, from: archive) {
-            let doc = try SwiftSoup.parse(decode(data))
-            let navs = try doc.select("nav").array()
-            let toc = try navs.first { try $0.attr("epub:type") == "toc" || $0.attr("role") == "doc-toc" } ?? navs.first
-            func entries(_ list: Element?) throws -> [ContentsEntry] {
-                guard let list else { return [] }
-                return try list.children().array().flatMap { item -> [ContentsEntry] in
-                    let children = item.children().array()
-                    let nested = try entries(children.first { $0.tagName() == "ol" })
-                    guard let link = children.first(where: { $0.tagName() == "a" }),
-                          let position = resolve(try link.attr("href"), from: path) else { return nested }
-                    return [ContentsEntry(title: try link.text(), chapter: position.0, offset: position.1, children: nested)]
-                }
+        func resolve(_ entries: [Navigation]) -> [ContentsEntry] {
+            entries.compactMap { entry in
+                let children = resolve(entry.children)
+                let position = entry.target.flatMap { anchors[$0] } ?? children.first.map { ($0.chapter, $0.offset) }
+                guard let position else { return nil }
+                return ContentsEntry(title: entry.title, chapter: position.0, offset: position.1, children: children)
             }
-            book.contents = try entries(toc?.children().array().first { $0.tagName() == "ol" })
         }
-        if book.contents.isEmpty, let id = spine?.attributes["toc"], let href = items[id]?.attributes["href"],
-           let path = relative(href, to: root), let doc = try xml(path, from: archive) {
-            func entries(_ nodes: [XMLPart]) -> [ContentsEntry] {
-                nodes.filter { $0.name == "navPoint" }.flatMap { node in
-                    let nested = entries(node.children)
-                    guard let href = node.children.first(where: { $0.name == "content" })?.attributes["src"],
-                          let position = resolve(href, from: path) else { return nested }
-                    let name = node.children.first { $0.name == "navLabel" }?.first("text")?.text.trimmed ?? book.chapters[position.0].title
-                    return [ContentsEntry(title: name, chapter: position.0, offset: position.1, children: nested)]
-                }
-            }
-            book.contents = entries(doc.first("navMap")?.children ?? [])
-        }
+        book.contents = resolve(navigation)
         return book
     }
 }

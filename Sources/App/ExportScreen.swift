@@ -6,7 +6,7 @@ struct ExportScreen: View {
     @State private var ordered = [Int]()
     @State private var selected = Set<Int>()
     @State private var encoding = ExportRequest.Encoding.mp3
-    @State private var separate = false
+    @State private var separate = true
     @State private var name = ""
     @State private var underscore = false
     @State private var pause = 1000
