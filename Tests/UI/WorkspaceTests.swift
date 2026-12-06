@@ -14,12 +14,25 @@ final class WorkspaceTests: XCTestCase {
         capture("01-legilo", app)
 
         open("classics", title: "Klasikaj verkoj", in: app)
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "classic-kredu-min").firstMatch.waitForExistence(timeout: 12), app.debugDescription)
+        let classic = app.descendants(matching: .any).matching(identifier: "classic-kredu-min").firstMatch
+        XCTAssertTrue(classic.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(contains("Kredu min, Sinjorino!", element: classic), classic.debugDescription)
         capture("02-klasikaj-verkoj", app)
 
         open("export", title: "Sonlibroj", in: app)
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "export-chapters").firstMatch.waitForExistence(timeout: 12), app.debugDescription)
+        let chapters = app.descendants(matching: .any).matching(identifier: "export-chapters").firstMatch
+        XCTAssertTrue(chapters.waitForExistence(timeout: 12), app.debugDescription)
+        let sectionTitle = app.descendants(matching: .any).matching(identifier: "export-chapters-title").firstMatch
+        XCTAssertTrue(contains("Ĉapitroj", element: chapters) || (sectionTitle.exists && contains("Ĉapitroj", element: sectionTitle)), chapters.debugDescription)
         capture("03-sonlibroj", app)
+    }
+
+    @MainActor
+    private func contains(_ title: String, element: XCUIElement) -> Bool {
+        let values = [element.label, element.value as? String ?? "", element.title]
+        if values.contains(where: { $0.contains(title) }) { return true }
+        let predicate = NSPredicate(format: "label CONTAINS %@", title)
+        return element.descendants(matching: .any).matching(predicate).firstMatch.exists
     }
 
     @MainActor

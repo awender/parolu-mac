@@ -74,7 +74,7 @@ struct ExportScreen: View {
     }
 
     private var chapterEditor: some View {
-        GroupBox("Ĉapitroj") {
+        GroupBox {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Button("Elekti ĉiujn") { selected = Set(ordered) }
@@ -94,7 +94,10 @@ struct ExportScreen: View {
                     }.padding(.vertical, 3)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
-        }.accessibilityIdentifier("export-chapters").disabled(model.exporting)
+        } label: {
+            Text("Ĉapitroj").accessibilityIdentifier("export-chapters-title")
+        }
+        .accessibilityIdentifier("export-chapters").disabled(model.exporting)
     }
 
     private var options: some View {
