@@ -59,7 +59,7 @@ actor AudiobookExporter {
         guard !running else { throw ParoluError("Eksporto jam funkcias.") }
         guard !request.chapters.isEmpty, Set(request.chapters).count == request.chapters.count,
               request.chapters.allSatisfy(request.book.chapters.indices.contains),
-              (0...10_000).contains(request.chapterPause) else { throw ParoluError("Elektu almenaŭ unu validan ĉapitron.") }
+              (0...5000).contains(request.chapterPause) else { throw ParoluError("Elektu almenaŭ unu validan ĉapitron.") }
         running = true
         defer { running = false }
 
@@ -302,7 +302,7 @@ private final class AudioWriter {
             lame_set_num_channels(encoder, 1)
             lame_set_in_samplerate(encoder, Int32(VeraEngine.sampleRate))
             lame_set_out_samplerate(encoder, Int32(VeraEngine.sampleRate))
-            lame_set_brate(encoder, 64)
+            lame_set_brate(encoder, 128)
             lame_set_bWriteVbrTag(encoder, 0)
             guard lame_init_params(encoder) >= 0 else {
                 lame_close(encoder)

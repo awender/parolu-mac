@@ -34,6 +34,7 @@ packages:
     exactVersion: 3.100.3
 targetTemplates:
   App:
+    productName: Parolu
     type: application
     sources:
       - Sources/App
@@ -65,6 +66,7 @@ targetTemplates:
       - package: Tesseract
         product: Tesseract
   Voice:
+    productName: Vera
     type: app-extension
     sources:
       - Sources/Extension
@@ -118,6 +120,7 @@ targets:
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1,2"
+        OTHER_LDFLAGS: "$(inherited) -lc++ -weak_framework CoreML"
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
@@ -126,14 +129,14 @@ targets:
     dependencies:
       - target: VeraMobile
       - framework: BuildInputs/ORTMobile/onnxruntime.xcframework
-        embed: true
-        codeSign: true
+        embed: false
   VeraMobile:
     templates: [Voice]
     platform: iOS
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1,2"
+        OTHER_LDFLAGS: "$(inherited) -lc++ -weak_framework CoreML"
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../../Frameworks"
     dependencies:
       - framework: BuildInputs/ORTMobile/onnxruntime.xcframework

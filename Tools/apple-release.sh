@@ -90,7 +90,7 @@ trap 'hdiutil detach "$mount" >/dev/null 2>&1 || true' EXIT
 payload="$build/ipa-root/Payload"
 mkdir -p "$payload"
 ditto "$mobile" "$payload/Parolu.app"
-ditto -c -k --sequesterRsrc "$payload" "$out/Parolu-iOS-iPadOS.ipa"
+ditto -c -k --keepParent "$payload" "$out/Parolu-iOS-iPadOS.ipa"
 # Re-extract the produced IPA so validation uses the actual ZIP rather than the staged app.
 mkdir "$build/ipa-verify"
 ditto -x -k "$out/Parolu-iOS-iPadOS.ipa" "$build/ipa-verify"

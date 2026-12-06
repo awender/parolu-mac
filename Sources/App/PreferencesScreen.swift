@@ -14,8 +14,8 @@ struct PreferencesScreen: View {
                     Text("Laŭteco · \(model.preferences.speech.volume.formatted(.percent))")
                     Slider(value: $model.preferences.speech.volume, in: 0...1, step: 0.05).accessibilityLabel("Laŭteco")
                 }
-                Stepper("Fraza paŭzo · \(model.preferences.speech.sentencePause) ms", value: $model.preferences.speech.sentencePause, in: 0...4000, step: 50)
-                Stepper("Aliena paŭzo · \(model.preferences.speech.paragraphPause) ms", value: $model.preferences.speech.paragraphPause, in: 0...5000, step: 50)
+                Stepper("Fraza paŭzo · \(model.preferences.speech.sentencePause) ms", value: $model.preferences.speech.sentencePause, in: 0...2000, step: 50)
+                Stepper("Alinea paŭzo · \(model.preferences.speech.paragraphPause) ms", value: $model.preferences.speech.paragraphPause, in: 0...3000, step: 100)
                 Toggle("Konverti x-sistemon", isOn: $model.preferences.speech.convertXSystem)
                 Button("Aŭskulti specimenon", action: model.preview)
                 Button("Ĉesigi", action: model.playback.stop)

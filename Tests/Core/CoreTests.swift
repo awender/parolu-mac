@@ -53,6 +53,18 @@ final class CoreTests: XCTestCase {
         }
     }
 
+    func testRTFStylesAndClearedPersonalDocument() throws {
+        let source = #"{\rtf1\ansi{\fonttbl{\f0 Arial;}}{\stylesheet{\s0 Normal;}{\s1\outlinelevel0 Heading 1;}}\s1 Unua\par\s0 Saluton mondo.\par\s1 Dua\par\s0 Jen alia alineo.\par}"#
+        let imported = try RTFImport.read(Data(source.utf8), title: "Provo")
+        XCTAssertEqual(imported.chapters.map(\.title), ["Unua", "Dua"])
+        var edited = Book.personal("Prova teksto")
+        var state = LibraryState()
+        state.remember(edited)
+        edited.edit("")
+        state.remember(edited)
+        XCTAssertEqual(state.books.first?.chapters.first?.text, "")
+    }
+
     func testVeraAndWAVExportWithoutPlayback() async throws {
         let engine = try VeraEngine()
         let unit = try await engine.render("Saluton, mi estas Vera.", speech: SpeechSettings(), pauseAfter: 0)

@@ -3,6 +3,8 @@ import AudioToolbox
 import Foundation
 
 final class VeraFactory: NSObject, AUAudioUnitFactory {
+    func beginRequest(with context: NSExtensionContext) {}
+
     func createAudioUnit(with description: AudioComponentDescription) throws -> AUAudioUnit {
         try VeraProvider(componentDescription: description, options: [])
     }

@@ -107,7 +107,7 @@ struct ExportScreen: View {
                 Toggle("Aparta dosiero por ĉiu ĉapitro", isOn: $separate)
                 if separate { Toggle("Substreko en ĉapitrodosiernomoj", isOn: $underscore) }
                 else {
-                    Stepper("Ĉapitra paŭzo · \(pause) ms", value: $pause, in: 0...10_000, step: 100)
+                    Stepper("Ĉapitra paŭzo · \(pause) ms", value: $pause, in: 0...5000, step: 250)
                 }
                 Stepper("Paralelaj taskoj · \(model.preferences.parallelJobs)", value: $model.preferences.parallelJobs, in: 1...Preferences.maximumJobs)
                 Button(destination.map { "Dosierujo · \($0.lastPathComponent)" } ?? "Elekti eligan dosierujon…") { choosing = true }

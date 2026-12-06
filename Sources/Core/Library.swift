@@ -11,10 +11,11 @@ struct LibraryState: Codable {
     }
 
     mutating func remember(_ book: Book, opened: Bool = false) {
-        guard book.canRemember else { return }
+        let existing = books.firstIndex { $0.id == book.id }
+        guard !book.transient, existing != nil || book.canRemember else { return }
         var book = book
         book.lastRead = Date()
-        if let index = books.firstIndex(where: { $0.id == book.id }) { books[index] = book }
+        if let existing { books[existing] = book }
         else { books.append(book) }
         if opened { hiddenHistory.remove(book.id) }
         currentID = book.id

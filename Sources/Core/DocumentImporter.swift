@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import FoundationXML
 import SwiftSoup
 import ZIPFoundation
 #if os(macOS)
@@ -29,8 +28,7 @@ enum DocumentImporter {
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
             switch kind {
             case "rtf":
-                let plain = try NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil).string
-                book = makeBook(title: title, blocks: plain.lineNormalized.components(separatedBy: "\n").map { ($0, 0) })
+                book = try RTFImport.read(data, title: title)
             case "doc":
                 book = try BinaryWord.read(data, title: title)
             case "fb2":
@@ -164,47 +162,82 @@ enum DocumentImporter {
         })
     }
 
-    private static func html(_ markup: String, title: String) throws -> (book: Book, anchors: [String: (Int, Int)]) {
+    private static func html(_ markup: String, title: String, spine: Bool = false) throws -> (book: Book, anchors: [String: (Int, Int)]) {
         let doc = try SwiftSoup.parse(markup)
-        try doc.select("script, style, nav, noscript, [role=doc-noteref], [role=doc-footnote], [epub\\:type=noteref], [epub\\:type=footnote]").remove()
+        try doc.select("script,style,form,button,svg,noscript").remove()
+        if !spine {
+            for element in try doc.select("nav,header,footer,aside").array() {
+                let type = try element.attr("epub:type")
+                let role = try element.attr("role")
+                if type.isEmpty && !role.lowercased().split(separator: " ").contains(where: { $0.hasPrefix("doc-") }) {
+                    try element.remove()
+                }
+            }
+        }
         let displayTitle = try doc.title().trimmed.nonEmpty ?? title
         let author = try doc.select("meta[name=author]").first()?.attr("content") ?? ""
         var chapters = [Chapter(title: displayTitle)]
         var anchors = [String: (Int, Int)]()
         var length = 0
-        let blocks = try doc.select("h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,td,th").array()
-        for block in blocks {
-            try Task.checkCancellation()
-            let text = clean(try block.text())
-            guard !text.isEmpty else { continue }
-            if try block.select("h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,td,th").array().contains(where: { $0 !== block }) { continue }
-            let tag = block.tagName().lowercased()
-            let level = tag.hasPrefix("h") ? tag.last?.wholeNumberValue ?? 0 : 0
-            if level > 0 {
-                if chapters[chapters.count - 1].paragraphs.isEmpty {
-                    chapters[chapters.count - 1].title = text
-                    chapters[chapters.count - 1].level = level
-                } else {
-                    chapters.append(Chapter(title: text, level: level))
-                    length = 0
-                }
+        var looseText = ""
+        let blocks: Set<String> = ["p", "div", "section", "article", "main", "nav", "header", "footer", "aside",
+                                   "li", "pre", "blockquote", "td", "th", "br", "hr"]
+        let notes: Set<String> = ["footnote", "footnotes", "endnote", "endnotes", "doc-footnote", "doc-footnotes", "doc-endnote", "doc-endnotes"]
+        func flush() {
+            let text = clean(looseText)
+            if !text.isEmpty {
+                chapters[chapters.count - 1].paragraphs.append(text)
+                length += text.utf16.count + 2
             }
-            let coords = (chapters.count - 1, length)
-            if let id = try block.attr("id").nonEmpty { anchors[id] = anchors[id] ?? coords }
-            for anchor in try block.select("[id],a[name]").array() {
-                let key = try anchor.attr("id").nonEmpty ?? anchor.attr("name").nonEmpty
-                if let key { anchors[key] = anchors[key] ?? coords }
-            }
-            var parent = block.parent()
-            while let element = parent, element.tagName() != "body" {
-                if let key = try element.attr("id").nonEmpty { anchors[key] = anchors[key] ?? coords }
-                parent = element.parent()
-            }
-            chapters[chapters.count - 1].paragraphs.append(text)
-            length += text.utf16.count + 2
+            looseText = ""
         }
-        if chapters.allSatisfy({ $0.paragraphs.isEmpty }), let body = doc.body() {
-            chapters[0].paragraphs = [try body.text()]
+        func anchor(_ node: Element) throws {
+            let id = try node.attr("id").nonEmpty ?? node.attr("name").nonEmpty
+            if let id {
+                let prefix = clean(looseText)
+                let space = !prefix.isEmpty && looseText.last?.isWhitespace == true ? 1 : 0
+                anchors[id] = (chapters.count - 1, length + prefix.utf16.count + space)
+            }
+        }
+        func walk(_ node: Node, inNote: Bool, headingText: Bool = false, depth: Int = 0) throws {
+            guard depth < 256 else { throw ParoluError("La HTML-strukturo estas tro profunda.") }
+            try Task.checkCancellation()
+            if let text = node as? TextNode { looseText += text.getWholeText(); return }
+            guard let element = node as? Element else { return }
+            let tag = element.tagName().lowercased()
+            let level = tag.count == 2 && tag.first == "h" ? tag.last?.wholeNumberValue ?? 0 : 0
+            let type = try element.attr("epub:type") + " " + element.attr("role")
+            let isNote = type.split(whereSeparator: \.isWhitespace).contains { notes.contains(String($0)) }
+            let insideNote = inNote || isNote
+            if (1...6).contains(level), !headingText {
+                flush()
+                let heading = clean(try element.text())
+                guard !heading.isEmpty else { return }
+                if !insideNote {
+                    if chapters[chapters.count - 1].paragraphs.isEmpty {
+                        chapters[chapters.count - 1].title = heading
+                        chapters[chapters.count - 1].level = level
+                    } else {
+                        chapters.append(Chapter(title: heading, level: level))
+                        length = 0
+                    }
+                }
+                try anchor(element)
+                for child in element.getChildNodes() { try walk(child, inNote: insideNote, headingText: true, depth: depth + 1) }
+                looseText = heading
+                flush()
+                return
+            }
+            let separate = !headingText && (blocks.contains(tag) || (isNote && !inNote))
+            if separate { flush() }
+            try anchor(element)
+            for child in element.getChildNodes() { try walk(child, inNote: insideNote, headingText: headingText, depth: depth + 1) }
+            if separate { flush() }
+        }
+        if let body = doc.body() { try walk(body, inNote: false) }
+        flush()
+        for (key, position) in anchors {
+            anchors[key] = (position.0, min(position.1, chapters[position.0].text.utf16.count))
         }
         return (Book(title: displayTitle, author: author, chapters: chapters), anchors)
     }
@@ -236,11 +269,12 @@ enum DocumentImporter {
         var anchors = [String: (Int, Int)]()
         for item in spine?.children ?? [] {
             try Task.checkCancellation()
-            guard item.attributes["linear"] != "no", let id = item.attributes["idref"],
-                  let href = items[id]?.attributes["href"], let path = relative(href, to: root),
-                  let data = try entry(path, from: archive) else { continue }
+            if item.attributes["linear"] == "no" { continue }
+            guard let id = item.attributes["idref"], let href = items[id]?.attributes["href"],
+                  let path = relative(href, to: root) else { throw ParoluError("La EPUB-legordo estas difektita.") }
+            guard let data = try entry(path, from: archive) else { throw ParoluError("Mankas EPUB-ĉapitro.") }
             let start = book.chapters.count
-            let parsed = try html(decode(data), title: title)
+            let parsed = try html(decode(data), title: "Ĉapitro \(start + 1)", spine: true)
             guard parsed.book.chapters.contains(where: { !$0.text.trimmed.isEmpty }) else { continue }
             anchors[path] = (start, 0)
             for (key, value) in parsed.anchors { anchors[path + "#" + key] = (start + value.0, value.1) }

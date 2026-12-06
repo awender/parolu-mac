@@ -136,6 +136,19 @@ struct ReaderScreen: View {
                     }
                 }
             }.frame(height: 32).accessibilityHidden(true)
+            if playback.fileTitle == nil, !model.map.text.isEmpty {
+                HStack {
+                    Slider(value: Binding(get: { Double(model.book.position) / Double(model.map.text.utf16.count) }, set: { fraction in
+                        let active = playback.status == .playing || playback.status == .preparing
+                        playback.stop()
+                        let offset = Int(fraction * Double(model.map.text.utf16.count))
+                        model.move(to: TextPipeline.readingStart(model.map.text, at: offset))
+                        if active { model.play() }
+                    }), in: 0...1).accessibilityLabel("Pozicio en la dokumento")
+                    Text((Double(model.book.position) / Double(model.map.text.utf16.count)).formatted(.percent.precision(.fractionLength(0))))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
             HStack(spacing: 7) {
                 icon("back", "", playback.fileTitle == nil ? "Previous reading position" : "Seek backward") { model.jump(-1) }
                 let active = playback.status == .playing || playback.status == .preparing

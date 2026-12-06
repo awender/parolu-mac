@@ -4,7 +4,7 @@ import PDFKit
 import Tesseract
 
 enum PDFImport {
-    private struct Line {
+    private struct Word {
         let text: String
         let box: CGRect
     }
@@ -29,32 +29,48 @@ enum PDFImport {
                 progress("Rekonado de teksto · paĝo \(index + 1) / \(pdf.pageCount)")
                 if ocr == nil { ocr = try OCR() }
                 let raster = try ocr!.recognize(reference, size: box.size)
-                if nativeText.isEmpty { return raster.map(\.text) }
-                let native = page.selection(for: box)?.selectionsByLine().compactMap { selection -> Line? in
-                    guard let text = selection.string?.trimmed.nonEmpty else { return nil }
+                if nativeText.isEmpty { return rows(raster) }
+                let providerText = page.string ?? ""
+                let words = TextPipeline.regex(#"[^\s]+"#).matches(in: providerText,
+                    range: NSRange(location: 0, length: providerText.utf16.count))
+                let native = words.compactMap { match -> Word? in
+                    guard let selection = page.selection(for: match.range) else { return nil }
                     let bounds = selection.bounds(for: page)
-                    return Line(text: text, box: bounds.offsetBy(dx: -box.minX, dy: -box.minY))
-                } ?? []
-                if native.isEmpty { return [nativeText] + raster.map(\.text) }
-                let extra = raster.filter { line in
+                    guard bounds.width > 0, bounds.height > 0 else { return nil }
+                    return Word(text: providerText.slice(match.range), box: bounds.offsetBy(dx: -box.minX, dy: -box.minY))
+                }
+                if native.isEmpty { return [nativeText] + rows(raster) }
+                let extra = raster.filter { word in
                     !native.contains { known in
-                        let overlap = known.box.intersection(line.box)
+                        let overlap = known.box.intersection(word.box)
                         if overlap.isNull { return false }
-                        let coverage = overlap.width * overlap.height / max(1, line.box.width * line.box.height)
-                        return coverage > 0.6 || (coverage > 0.15 && normalize(known.text) == normalize(line.text))
+                        let nativeArea = known.box.width * known.box.height
+                        let ocrArea = word.box.width * word.box.height
+                        let coverage = overlap.width * overlap.height / max(1, min(nativeArea, ocrArea))
+                        return coverage > 0.6 || (coverage > 0.15 && normalize(known.text) == normalize(word.text))
                     }
                 }
                 if extra.isEmpty { return nativeText.lineNormalized.components(separatedBy: "\n\n") }
-                return (native + extra).sorted {
-                    if abs($0.box.midY - $1.box.midY) <= min($0.box.height, $1.box.height) / 2 { return $0.box.minX < $1.box.minX }
-                    return $0.box.midY > $1.box.midY
-                }.map(\.text)
+                return rows(native + extra)
             }
             if !paragraphs.isEmpty {
                 book.chapters.append(Chapter(title: "Paĝo \(index + 1)", paragraphs: paragraphs, page: index + 1))
             }
         }
         return book
+    }
+
+    private static func rows(_ words: [Word]) -> [String] {
+        var lines = [[Word]]()
+        for word in words.sorted(by: { $0.box.midY > $1.box.midY }) {
+            if let last = lines.last?.first,
+               abs(last.box.midY - word.box.midY) <= min(last.box.height, word.box.height) * 0.6 {
+                lines[lines.count - 1].append(word)
+            } else {
+                lines.append([word])
+            }
+        }
+        return lines.map { $0.sorted { $0.box.minX < $1.box.minX }.map(\.text).joined(separator: " ") }
     }
 
     private static func normalize(_ text: String) -> String {
@@ -117,7 +133,7 @@ enum PDFImport {
         }
         deinit { TessBaseAPIDelete(handle) }
 
-        func recognize(_ page: CGPDFPage, size: CGSize) throws -> [Line] {
+        func recognize(_ page: CGPDFPage, size: CGSize) throws -> [Word] {
             guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { throw ParoluError("La PDF-paĝo ne validas.") }
             let scale = min(3, sqrt(18_000_000 / (size.width * size.height)), 6500 / max(size.width, size.height))
             let width = max(1, Int((size.width * scale).rounded(.up)))
@@ -137,8 +153,8 @@ enum PDFImport {
             try Task.checkCancellation()
             guard let iterator = TessBaseAPIGetIterator(handle) else { return [] }
             defer { TessResultIteratorDelete(iterator) }
-            let level = RIL_TEXTLINE
-            var lines = [Line]()
+            let level = RIL_WORD
+            var lines = [Word]()
             repeat {
                 guard let output = TessResultIteratorGetUTF8Text(iterator, level) else { continue }
                 let text = String(cString: output).trimmed
@@ -148,7 +164,7 @@ enum PDFImport {
                 guard TessPageIteratorBoundingBox(position, level, &left, &top, &right, &bottom) != 0 else { continue }
                 let rect = CGRect(x: CGFloat(left) / scale, y: CGFloat(Int32(height) - bottom) / scale,
                                   width: CGFloat(right - left) / scale, height: CGFloat(bottom - top) / scale)
-                lines.append(Line(text: text, box: rect))
+                lines.append(Word(text: text, box: rect))
             } while TessResultIteratorNext(iterator, level) != 0
             return lines
         }

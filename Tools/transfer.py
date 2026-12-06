@@ -48,7 +48,8 @@ def capture() -> Path:
                     raise RuntimeError(f"Missing or empty central build input: {path}")
                 expected = sha(path)
                 key = f"{directory}/{name}"
-                bundle.write(path, key)
+                with path.open("rb") as source_file, bundle.open(key, "w") as stored:
+                    shutil.copyfileobj(source_file, stored)
                 with bundle.open(key) as stored:
                     actual = hashlib.file_digest(stored, "sha256").hexdigest()
                 if actual != expected or sha(path) != expected:

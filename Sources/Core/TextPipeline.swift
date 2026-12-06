@@ -45,8 +45,13 @@ enum TextPipeline {
             guard !trimmed.isEmpty else { return [] }
             let rawText = raw as NSString
             let left = rawText.range(of: trimmed, options: .literal).location
-            let following = source.substring(from: NSMaxRange(match.range))
-            let paragraph = raw.hasSuffix("\n") || following.prefix(while: \.isWhitespace).contains("\n") || NSMaxRange(match.range) == source.length
+            var whitespace = NSMaxRange(match.range)
+            var paragraph = raw.hasSuffix("\n") || whitespace == source.length
+            while !paragraph, whitespace < source.length,
+                  let rune = UnicodeScalar(source.character(at: whitespace)), rune.properties.isWhitespace {
+                paragraph = rune.value == 10
+                whitespace += 1
+            }
             let content = trimmed as NSString
             var offset = 0
             var result: [TextUnit] = []

@@ -133,11 +133,15 @@ def validate(mac, ios):
         icon_info = "CFBundleIconName" if is_mac else "CFBundleIcons"
         if not (info.get(icon_info) or info.get("CFBundleIconFile")):
             raise RuntimeError(f"Missing {label} app icon.")
-        linked_runtime = base / ("Frameworks/libonnxruntime.dylib" if is_mac else "Frameworks/onnxruntime.framework/onnxruntime")
-        if not linked_runtime.is_file():
-            raise RuntimeError(f"Missing packaged ONNX Runtime for {label}.")
         if is_mac:
-            subprocess.run(["codesign", "--verify", "--deep", "--strict", str( app)], check=True)
+            if not (base / "Frameworks/libonnxruntime.dylib").is_file():
+                raise RuntimeError("Missing packaged macOS ONNX Runtime.")
+            subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
+        else:
+            for executable in (binary, extension / "Vera"):
+                symbols = command("nm", "-U", str(executable))
+                if "_OrtGetApiBase" not in symbols or "onnxruntime.framework" in command("otool", "-L", str(executable)):
+                    raise RuntimeError(f"iOS ONNX Runtime is not statically present in {executable.name}.")
         facts[label] = {"architectures": slices, "families": families, "logicalVersion": info["CFBundleShortVersionString"],
                         "buildVersion": info["CFBundleVersion"], "machO": platform, "signed": "ad hoc" if is_mac else "unsigned"}
     versions = {(item["logicalVersion"], item["buildVersion"]) for item in facts.values()}

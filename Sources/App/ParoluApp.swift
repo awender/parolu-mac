@@ -62,6 +62,7 @@ private struct Workspace: View {
     @ObservedObject var model: AppModel
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var visibility = NavigationSplitViewVisibility.all
+    @State private var compactColumn = NavigationSplitViewColumn.detail
     @State private var picker: PickerKind?
     @State private var importing = false
     @State private var showSearch = false
@@ -76,10 +77,10 @@ private struct Workspace: View {
     }
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $visibility) {
+        NavigationSplitView(columnVisibility: $visibility, preferredCompactColumn: $compactColumn) {
             List {
                 ForEach(AppModel.Screen.allCases) { screen in
-                    Button { model.screen = screen } label: {
+                    Button { model.screen = screen; compactColumn = .detail } label: {
                         HStack(spacing: 12) {
                             if let artwork = screen.artwork {
                                 Image(artwork).resizable().scaledToFit().frame(width: 48, height: 42).accessibilityHidden(true)
@@ -181,7 +182,7 @@ struct IconAction: View {
 
     private var accessibilityName: AttributedString {
         var text = AttributedString(english)
-        text.languageIdentifier = "en"
+        text.accessibilitySpeechLanguage = "en"
         return text
     }
 

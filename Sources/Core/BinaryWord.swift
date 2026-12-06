@@ -25,6 +25,8 @@ enum BinaryWord {
               let pieces = clx.part(offset + 5, pieceBytes) else { throw invalid }
         let pieceCount = (pieceBytes - 4) / 12
         var text = ""
+        var locations = [(range: Range<Int>, start: Int, width: Int)]()
+        let styles = paragraphStyles(word: word, table: table, references: references)
         for index in 0..<pieceCount {
             try Task.checkCancellation()
             guard let lower = pieces.u32(4 * index), let upper = pieces.u32(4 * (index + 1)),
@@ -37,11 +39,67 @@ enum BinaryWord {
             let start = compressed ? address / 2 : address
             let width = compressed ? 1 : 2
             guard let data = word.part(start, characters * width) else { throw invalid }
+            locations.append((lower..<(lower + characters), start, width))
             text += String(data: data, encoding: compressed ? .windowsCP1252 : .utf16LittleEndian) ?? DocumentImporter.decode(data)
         }
         let metadata = (try? streams.stream("\u{0005}SummaryInformation")).map(summary) ?? [:]
-        let paragraphs = text.replacingOccurrences(of: "\u{0007}", with: "\n").lineNormalized.components(separatedBy: "\n")
-        return DocumentImporter.makeBook(title: metadata[2]?.nonEmpty ?? title, author: metadata[4] ?? "", blocks: paragraphs.map { ($0, 0) })
+        let source = text as NSString
+        let paragraphRanges = TextPipeline.regex(#"[^\r\n\x07]+"#).matches(in: text, range: NSRange(location: 0, length: source.length))
+        var piece = 0
+        var blocks = [(String, Int)]()
+        for paragraph in paragraphRanges {
+            let end = NSMaxRange(paragraph.range) - 1
+            while piece + 1 < locations.count && end >= locations[piece].range.upperBound { piece += 1 }
+            var level = 0
+            if locations.indices.contains(piece) {
+                let location = locations[piece]
+                let offset = location.start + (end - location.range.lowerBound) * location.width
+                var low = 0
+                var high = styles.count
+                while low < high {
+                    let middle = (low + high) / 2
+                    if styles[middle].range.upperBound <= offset { low = middle + 1 } else { high = middle }
+                }
+                if styles.indices.contains(low), styles[low].range.contains(offset) { level = styles[low].level }
+            }
+            blocks.append((source.substring(with: paragraph.range), level))
+        }
+        return DocumentImporter.makeBook(title: metadata[2]?.nonEmpty ?? title, author: metadata[4] ?? "", blocks: blocks)
+    }
+
+    private static func paragraphStyles(word: Data, table: Data, references: Int) -> [(range: Range<Int>, level: Int)] {
+        func section(_ index: Int) -> Data? {
+            let reference = references + 2 + index * 8
+            guard let start = word.u32(reference), let length = word.u32(reference + 4) else { return nil }
+            return table.part(start, length)
+        }
+        guard let sheet = section(1), let headerSize = sheet.u16(0), let styleCount = sheet.u16(2), styleCount <= 4096,
+              let pages = section(13), pages.count >= 4, (pages.count - 4) % 8 == 0 else { return [] }
+        var styleLevels = [Int: Int]()
+        var position = headerSize + 2
+        for index in 0..<styleCount {
+            guard let length = sheet.u16(position) else { break }
+            if length >= 2, let identifier = sheet.u16(position + 2) {
+                let style = identifier & 0x0fff
+                if (1...9).contains(style) { styleLevels[index] = style }
+            }
+            position += length + 2
+        }
+        if styleLevels.isEmpty { return [] }
+        let count = (pages.count - 4) / 8
+        var result = [(range: Range<Int>, level: Int)]()
+        for index in 0..<count {
+            guard let pageNumber = pages.u32((count + 1 + index) * 4), pageNumber < word.count / 512,
+                  let page = word.part(pageNumber * 512, 512), let paragraphs = page.byte(511), paragraphs <= 29 else { continue }
+            for i in 0..<Int(paragraphs) {
+                guard let start = page.u32(i * 4), let end = page.u32((i + 1) * 4), end > start,
+                      let address = page.byte((Int(paragraphs) + 1) * 4 + i * 13), address > 0 else { continue }
+                let metadata = Int(address) * 2
+                let styleOffset = page.byte(metadata) == 0 ? metadata + 2 : metadata + 1
+                if let style = page.u16(styleOffset), let level = styleLevels[style] { result.append((start..<end, level)) }
+            }
+        }
+        return result.sorted { $0.range.upperBound < $1.range.upperBound }
     }
 
     private static func summary(_ data: Data) -> [Int: String] {
