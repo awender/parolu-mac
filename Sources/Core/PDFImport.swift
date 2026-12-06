@@ -173,7 +173,7 @@ enum PDFImport {
             } else {
                 var nested: CGPDFDictionaryRef?
                 if CGPDFDictionaryGetDictionary(properties, "Resources", &nested), let nested {
-                    state.pointee.0 = hasImage(nested, depth: state.pointee.1 + 1)
+                    state.pointee.0 = PDFImport.hasImage(nested, depth: state.pointee.1 + 1)
                 }
             }
         }, result)
