@@ -84,7 +84,7 @@ struct ReaderScreen: View {
                 BookCover(data: model.book.cover, key: model.book.id, width: 42, height: 55)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(playback.fileTitle ?? model.book.title).font(.system(.title2, design: .serif).weight(.semibold))
-                        .lineLimit(2).accessibilityAddTraits(.isHeader)
+                        .lineLimit(2).accessibilityAddTraits(.isHeader).accessibilityIdentifier("reader-book-title")
                     Text(model.book.author.nonEmpty ?? (model.book.canEdit ? "Mia teksto" : model.book.format.uppercased()))
                         .foregroundStyle(.secondary).font(.subheadline)
                 }

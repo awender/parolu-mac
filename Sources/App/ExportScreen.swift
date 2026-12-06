@@ -94,7 +94,7 @@ struct ExportScreen: View {
                     }.padding(.vertical, 3)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
-        }.disabled(model.exporting)
+        }.accessibilityIdentifier("export-chapters").disabled(model.exporting)
     }
 
     private var options: some View {

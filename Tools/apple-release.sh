@@ -37,6 +37,7 @@ xcodebuild "${common[@]}" -scheme Parolu-macOS -configuration Debug \
   -only-testing:ParoluMacTests test CODE_SIGNING_ALLOWED=NO > "$build/mac-core.log" 2>&1 || {
     diagnose "$build/mac-core.log"; exit 1;
   }
+grep -E '(Test Case .* passed|Executed [0-9]+ tests)' "$build/mac-core.log" | cut -c 1-400 || true
 mark macOSCore passed
 
 capture() {

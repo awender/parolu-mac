@@ -32,7 +32,7 @@ struct LibraryScreen: View {
                             let stored = model.library.books.first { $0.classicID == entry.id }
                             Button { model.openClassic(entry) } label: {
                                 card(title: entry.title, author: entry.author, detail: entry.description, cover: stored?.cover ?? classicCover(entry), key: entry.id)
-                            }.buttonStyle(.plain)
+                            }.buttonStyle(.plain).accessibilityIdentifier("classic-\(entry.id)")
                         }
                     }
                 }

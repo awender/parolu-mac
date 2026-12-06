@@ -7,15 +7,18 @@ final class WorkspaceTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--parolu-ui-test"]
         app.launch()
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH %@", "La fenestro")).firstMatch.waitForExistence(timeout: 20))
+        let title = app.descendants(matching: .any).matching(identifier: "reader-book-title").firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 25), app.debugDescription)
+        let displayed = [title.label, title.value as? String ?? "", title.title]
+        XCTAssertTrue(displayed.contains { $0.hasPrefix("La fenestro restis malfermita.") }, "Reader title: \(displayed)")
         capture("01-legilo", app)
 
         open("classics", title: "Klasikaj verkoj", in: app)
-        XCTAssertTrue(app.staticTexts["Kredu min, Sinjorino!"].firstMatch.waitForExistence(timeout: 12))
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "classic-kredu-min").firstMatch.waitForExistence(timeout: 12), app.debugDescription)
         capture("02-klasikaj-verkoj", app)
 
         open("export", title: "Sonlibroj", in: app)
-        XCTAssertTrue(app.staticTexts["Ĉapitroj"].firstMatch.waitForExistence(timeout: 12))
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "export-chapters").firstMatch.waitForExistence(timeout: 12), app.debugDescription)
         capture("03-sonlibroj", app)
     }
 
