@@ -82,16 +82,23 @@ struct ExportScreen: View {
                     Button("Malelekti ĉiujn") { selected.removeAll() }
                 }.buttonStyle(.borderless)
                 ForEach(ordered, id: \.self) { index in
-                    HStack {
+                    HStack(spacing: 12) {
                         Toggle(model.book.chapters[index].title, isOn: Binding(
                             get: { selected.contains(index) },
                             set: { if $0 { selected.insert(index) } else { selected.remove(index) } }
                         ))
-                        Spacer(minLength: 0)
-                        Menu("Ordo") {
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Menu {
                             Button("Movi supren") { move(index, by: -1) }.disabled(index == ordered.first)
                             Button("Movi malsupren") { move(index, by: 1) }.disabled(index == ordered.last)
-                        }.fixedSize()
+                        } label: {
+                            #if os(iOS)
+                            Text("Ordo").frame(minWidth: 44, minHeight: 44)
+                            #else
+                            Text("Ordo")
+                            #endif
+                        }
+                        .fixedSize()
                     }.padding(.vertical, 3)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
