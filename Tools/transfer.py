@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
 import base64
 import hashlib
 import io
@@ -112,7 +111,7 @@ def blob_ids(repository: str, encrypted: bytes) -> list[str]:
     return ids
 
 
-def upload(repository: str) -> tuple[str, str]:
+def upload(repository: str) -> tuple[str, set[int]]:
     source = run("git", "rev-parse", "HEAD").decode().strip()
     if run("git", "status", "--porcelain", "--untracked-files=normal").strip():
         raise RuntimeError("Commit or exclude worktree changes before submitting a reviewed revision.")
@@ -131,7 +130,7 @@ def upload(repository: str) -> tuple[str, str]:
     digest = hashlib.sha256(encrypted).hexdigest()
     for variable, value in (("PAROLU_INPUT_BLOBS", ids), ("PAROLU_INPUT_DIGEST", digest), ("PAROLU_INPUT_SOURCE", source)):
         run("gh", "variable", "set", variable, "--repo", repository, "--body", value)
-    submitted_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    previous_ids = {item["databaseId"] for item in validation_runs(repository, source)}
     head = subprocess.run(["git", "ls-remote", "--heads", "origin", "refs/heads/ci-validation"],
                           cwd=ROOT, stdout=subprocess.PIPE, check=True).stdout.decode()
     if head.startswith(source):
@@ -140,14 +139,17 @@ def upload(repository: str) -> tuple[str, str]:
     else:
         subprocess.run(["git", "push", "origin", f"{source}:refs/heads/ci-validation"], cwd=ROOT, check=True)
     print(f"Submitted {source}; encrypted inputs {digest}.", flush=True)
-    return source, submitted_at
+    return source, previous_ids
 
 
-def wait_and_retrieve(repository: str, commit: str, submitted_at: str) -> None:
+def validation_runs(repository: str, commit: str) -> list[dict]:
+    return json.loads(run("gh", "run", "list", "--repo", repository, "--workflow", "apple.yml", "--branch", "ci-validation",
+                          "--commit", commit, "--limit", "20", "--json", "databaseId,url"))
+
+
+def wait_and_retrieve(repository: str, commit: str, previous_ids: set[int]) -> None:
     for _ in range(10):
-        data = run("gh", "run", "list", "--repo", repository, "--workflow", "apple.yml", "--branch", "ci-validation",
-                   "--commit", commit, "--created", f">={submitted_at}", "--limit", "3", "--json", "databaseId,url")
-        runs = json.loads(data)
+        runs = [item for item in validation_runs(repository, commit) if item["databaseId"] not in previous_ids]
         if runs:
             if len(runs) != 1:
                 raise RuntimeError(f"Multiple matching Actions runs for {commit}; use retrieve with the intended run ID.")
@@ -239,9 +241,9 @@ def main() -> None:
     if args.command == "capture":
         print(capture())
     elif args.command == "submit-reviewed":
-        commit, submitted_at = upload(args.repository)
+        commit, previous_ids = upload(args.repository)
         if not args.submit_only:
-            wait_and_retrieve(args.repository, commit, submitted_at)
+            wait_and_retrieve(args.repository, commit, previous_ids)
     elif args.command == "receive":
         receive()
     elif args.command == "seal-output":
