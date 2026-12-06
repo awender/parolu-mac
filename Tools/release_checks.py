@@ -172,9 +172,30 @@ def manifest():
     (ASSEMBLED / "release-info.json").write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def ui_diagnostics(attachments):
+    root = Path(attachments)
+    manifest = json.loads((root / "manifest.json").read_text())
+    output = ASSEMBLED / "diagnostics" / root.name.removeprefix("attachments-")
+    output.mkdir(parents=True, exist_ok=True)
+    for test in manifest:
+        for item in test["attachments"]:
+            name = item.get("suggestedHumanReadableName", "")
+            exported = item.get("exportedFileName", "")
+            if not exported or Path(exported).name != exported:
+                continue
+            source = root / exported
+            preserve = name.startswith(("diagnostic-export-window", "App UI hierarchy", "Complete Issue Description"))
+            if preserve and source.is_file() and source.stat().st_size <= 4 * 1024 * 1024:
+                shutil.copyfile(source, output / exported)
+    crash_dir = Path.home() / "Library/Logs/DiagnosticReports"
+    for source in sorted(crash_dir.glob("Parolu*.ips"))[-3:]:
+        if source.is_file() and source.stat().st_size <= 4 * 1024 * 1024:
+            shutil.copyfile(source, output / source.name)
+
+
 def partial_manifest():
     files = {path.relative_to(ASSEMBLED).as_posix(): {"bytes": path.stat().st_size, "sha256": sha(path)}
-             for path in sorted(ASSEMBLED.rglob("*.png")) if path.is_file()}
+             for path in sorted(ASSEMBLED.rglob("*")) if path.is_file()}
     if not files:
         return
     value = {
@@ -191,5 +212,5 @@ def partial_manifest():
 
 
 actions = {"prepare": prepare, "destinations": destinations, "screenshots": screenshots, "validate": validate,
-           "manifest": manifest, "partial-manifest": partial_manifest}
+           "manifest": manifest, "partial-manifest": partial_manifest, "ui-diagnostics": ui_diagnostics}
 actions[sys.argv[1]](*sys.argv[2:])

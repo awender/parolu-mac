@@ -11,6 +11,9 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 25), app.debugDescription)
         let displayed = [title.label, title.value as? String ?? "", title.title]
         XCTAssertTrue(displayed.contains { $0.hasPrefix("La fenestro restis malfermita.") }, "Reader title: \(displayed)")
+        let passage = NSPredicate(format: "value CONTAINS %@", "Mia fratino metis freŝajn florojn")
+        let reader = app.textViews.matching(passage).firstMatch
+        XCTAssertTrue(reader.waitForExistence(timeout: 12), app.debugDescription)
         capture("01-legilo", app)
 
         open("classics", title: "Klasikaj verkoj", in: app)
@@ -20,6 +23,9 @@ final class WorkspaceTests: XCTestCase {
         capture("02-klasikaj-verkoj", app)
 
         open("export", title: "Sonlibroj", in: app)
+        #if os(macOS)
+        if app.windows.firstMatch.exists { capture("diagnostic-export-window", app) }
+        #endif
         let sectionTitle = app.descendants(matching: .any).matching(identifier: "export-chapters-title").firstMatch
         XCTAssertTrue(sectionTitle.waitForExistence(timeout: 12), app.debugDescription)
         XCTAssertTrue(contains("Ĉapitroj", element: sectionTitle), sectionTitle.debugDescription)

@@ -3,7 +3,7 @@ import SwiftUI
 import AppKit
 
 struct ReaderText: NSViewRepresentable {
-    let model: AppModel
+    @ObservedObject var model: AppModel
     let highlight: NSRange?
     final class Coordinator: NSObject, NSTextViewDelegate {
         var owner: ReaderText
@@ -24,8 +24,17 @@ struct ReaderText: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
-        guard let view = scroll.documentView as? NSTextView else { return scroll }
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        let view = NSTextView(usingTextLayoutManager: false)
+        view.frame = NSRect(x: 0, y: 0, width: 1, height: 1)
+        view.minSize = .zero
+        view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        view.isVerticallyResizable = true
+        view.isHorizontallyResizable = false
+        view.autoresizingMask = [.width]
+        view.textContainer?.widthTracksTextView = true
+        scroll.documentView = view
         view.delegate = context.coordinator
         view.isRichText = false
         view.allowsUndo = true
@@ -70,7 +79,7 @@ struct ReaderText: NSViewRepresentable {
 import UIKit
 
 struct ReaderText: UIViewRepresentable {
-    let model: AppModel
+    @ObservedObject var model: AppModel
     let highlight: NSRange?
     final class Coordinator: NSObject, UITextViewDelegate {
         var owner: ReaderText
@@ -89,7 +98,7 @@ struct ReaderText: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+        let view = UITextView(usingTextLayoutManager: false)
         view.delegate = context.coordinator
         view.textColor = .label
         view.backgroundColor = .clear

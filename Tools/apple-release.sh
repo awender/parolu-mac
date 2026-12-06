@@ -46,7 +46,7 @@ capture() {
   if xcodebuild "${common[@]}" -scheme "$scheme" -configuration Debug -destination "$destination" -derivedDataPath "$derived" \
     -only-testing:"$test" -parallel-testing-enabled NO -resultBundlePath "$result" \
     test CODE_SIGNING_ALLOWED=NO > "$build/$platform.log" 2>&1; then
-    mark "$platform" passed
+    :
   else
     diagnose "$build/$platform.log"
     mark "$platform" failed
@@ -54,25 +54,31 @@ capture() {
     mkdir -p "$diagnostics"
     if xcrun xcresulttool export attachments --path "$result" --output-path "$diagnostics"; then
       python3 Tools/release_checks.py screenshots "$platform" "$diagnostics" || true
+      python3 Tools/release_checks.py ui-diagnostics "$diagnostics" || true
     fi
-    python3 Tools/release_checks.py partial-manifest
     return 1
   fi
   local attachments="$build/attachments-$platform"
   mkdir -p "$attachments"
-  xcrun xcresulttool export attachments --path "$result" --output-path "$attachments"
-  python3 Tools/release_checks.py screenshots "$platform" "$attachments"
+  xcrun xcresulttool export attachments --path "$result" --output-path "$attachments" || return 1
+  python3 Tools/release_checks.py screenshots "$platform" "$attachments" || return 1
+  mark "$platform" passed
 }
-capture macOS Parolu-macOS 'platform=macOS,arch=arm64' ParoluMacUI "$build/mac-tests"
+ui_failed=0
+capture macOS Parolu-macOS 'platform=macOS,arch=arm64' ParoluMacUI "$build/mac-tests" || ui_failed=1
 python3 Tools/release_checks.py destinations > "$build/sim-destinations.tsv"
 while IFS=$'\t' read -r platform device name; do
   printf '%s destination: %s (%s)\n' "$platform" "$name" "$device"
   xcrun simctl boot "$device" || xcrun simctl list devices booted | grep -q "$device"
   xcrun simctl bootstatus "$device" -b
   xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState unplugged --batteryLevel 100
-  capture "$platform" Parolu-iOS "platform=iOS Simulator,id=$device" ParoluMobileUI "$build/mobile-tests"
+  capture "$platform" Parolu-iOS "platform=iOS Simulator,id=$device" ParoluMobileUI "$build/mobile-tests" || ui_failed=1
   xcrun simctl shutdown "$device"
 done < "$build/sim-destinations.tsv"
+if [[ "$ui_failed" == 1 ]]; then
+  python3 Tools/release_checks.py partial-manifest
+  exit 1
+fi
 
 xcodebuild "${common[@]}" -scheme Parolu-macOS -configuration Release -destination 'generic/platform=macOS' \
   -derivedDataPath "$build/mac-release" build CODE_SIGNING_ALLOWED=NO > "$build/mac-release.log" 2>&1 || {
