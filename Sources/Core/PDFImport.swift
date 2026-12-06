@@ -1,0 +1,156 @@
+import CoreGraphics
+import Foundation
+import PDFKit
+import Tesseract
+
+enum PDFImport {
+    private struct Line {
+        let text: String
+        let box: CGRect
+    }
+
+    static func read(_ url: URL, title: String, progress: (String) -> Void) throws -> Book {
+        guard let pdf = PDFDocument(url: url), !pdf.isLocked else { throw ParoluError("Ne eblas malfermi la PDF-dokumenton.") }
+        let attributes = pdf.documentAttributes ?? [:]
+        var book = Book(title: (attributes[PDFDocumentAttribute.titleAttribute] as? String)?.trimmed.nonEmpty ?? title,
+                        author: attributes[PDFDocumentAttribute.authorAttribute] as? String ?? "", pdfPageCount: pdf.pageCount)
+        var ocr: OCR?
+        for index in 0..<pdf.pageCount {
+            try Task.checkCancellation()
+            guard let page = pdf.page(at: index) else { continue }
+            progress("Legado de paĝo \(index + 1) / \(pdf.pageCount)")
+            let paragraphs = try autoreleasepool {
+                let box = page.bounds(for: .cropBox)
+                guard let reference = page.pageRef else { return [] as [String] }
+                let nativeText = page.string?.trimmed ?? ""
+                if !nativeText.isEmpty && !containsRaster(reference) {
+                    return nativeText.lineNormalized.components(separatedBy: "\n\n")
+                }
+                progress("Rekonado de teksto · paĝo \(index + 1) / \(pdf.pageCount)")
+                if ocr == nil { ocr = try OCR() }
+                let raster = try ocr!.recognize(reference, size: box.size)
+                if nativeText.isEmpty { return raster.map(\.text) }
+                let native = page.selection(for: box)?.selectionsByLine().compactMap { selection -> Line? in
+                    guard let text = selection.string?.trimmed.nonEmpty else { return nil }
+                    let bounds = selection.bounds(for: page)
+                    return Line(text: text, box: bounds.offsetBy(dx: -box.minX, dy: -box.minY))
+                } ?? []
+                if native.isEmpty { return [nativeText] + raster.map(\.text) }
+                let extra = raster.filter { line in
+                    !native.contains { known in
+                        let overlap = known.box.intersection(line.box)
+                        if overlap.isNull { return false }
+                        let coverage = overlap.width * overlap.height / max(1, line.box.width * line.box.height)
+                        return coverage > 0.6 || (coverage > 0.15 && normalize(known.text) == normalize(line.text))
+                    }
+                }
+                if extra.isEmpty { return nativeText.lineNormalized.components(separatedBy: "\n\n") }
+                return (native + extra).sorted {
+                    if abs($0.box.midY - $1.box.midY) <= min($0.box.height, $1.box.height) / 2 { return $0.box.minX < $1.box.minX }
+                    return $0.box.midY > $1.box.midY
+                }.map(\.text)
+            }
+            if !paragraphs.isEmpty {
+                book.chapters.append(Chapter(title: "Paĝo \(index + 1)", paragraphs: paragraphs, page: index + 1))
+            }
+        }
+        return book
+    }
+
+    private static func normalize(_ text: String) -> String {
+        text.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    private static func containsRaster(_ page: CGPDFPage) -> Bool {
+        guard let pageDictionary = page.dictionary else { return false }
+        var node: CGPDFDictionaryRef? = pageDictionary
+        for _ in 0..<32 {
+            guard let current = node else { break }
+            var resources: CGPDFDictionaryRef?
+            if CGPDFDictionaryGetDictionary(current, "Resources", &resources), let resources {
+                if hasImage(resources, depth: 0) { return true }
+            }
+            node = nil
+            _ = CGPDFDictionaryGetDictionary(current, "Parent", &node)
+        }
+        return false
+    }
+
+    private static func hasImage(_ resources: CGPDFDictionaryRef, depth: Int) -> Bool {
+        guard depth < 16 else { return false }
+        var objects: CGPDFDictionaryRef?
+        guard CGPDFDictionaryGetDictionary(resources, "XObject", &objects), let objects else { return false }
+        let result = UnsafeMutablePointer<(Bool, Int)>.allocate(capacity: 1)
+        result.initialize(to: (false, depth))
+        defer { result.deinitialize(count: 1); result.deallocate() }
+        CGPDFDictionaryApplyFunction(objects, { _, value, user in
+            guard let user else { return }
+            let state = user.assumingMemoryBound(to: (Bool, Int).self)
+            guard !state.pointee.0 else { return }
+            var stream: CGPDFStreamRef?
+            guard CGPDFObjectGetValue(value, .stream, &stream), let stream,
+                  let properties = CGPDFStreamGetDictionary(stream) else { return }
+            var subtype: UnsafePointer<CChar>?
+            if CGPDFDictionaryGetName(properties, "Subtype", &subtype), let subtype, String(cString: subtype) == "Image" {
+                state.pointee.0 = true
+            } else {
+                var nested: CGPDFDictionaryRef?
+                if CGPDFDictionaryGetDictionary(properties, "Resources", &nested), let nested {
+                    state.pointee.0 = hasImage(nested, depth: state.pointee.1 + 1)
+                }
+            }
+        }, result)
+        return result.pointee.0
+    }
+
+    private final class OCR {
+        let handle: OpaquePointer
+        init() throws {
+            guard let data = Bundle.main.url(forResource: "epo", withExtension: "traineddata", subdirectory: "Runtime/tessdata"),
+                  let engine = TessBaseAPICreate() else { throw ParoluError("Mankas la Esperanto-datumoj por tekstrekono.") }
+            guard TessBaseAPIInit3(engine, data.deletingLastPathComponent().path, "epo") == 0 else {
+                TessBaseAPIDelete(engine)
+                throw ParoluError("Ne eblas ŝargi la Esperanto-datumojn por tekstrekono.")
+            }
+            handle = engine
+            TessBaseAPISetPageSegMode(handle, PSM_AUTO)
+        }
+        deinit { TessBaseAPIDelete(handle) }
+
+        func recognize(_ page: CGPDFPage, size: CGSize) throws -> [Line] {
+            guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { throw ParoluError("La PDF-paĝo ne validas.") }
+            let scale = min(3, sqrt(18_000_000 / (size.width * size.height)), 6500 / max(size.width, size.height))
+            let width = max(1, Int((size.width * scale).rounded(.up)))
+            let height = max(1, Int((size.height * scale).rounded(.up)))
+            guard let image = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                        bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
+                  let pixels = image.data else { throw ParoluError("Ne eblas bildigi la PDF-paĝon.") }
+            let rect = CGRect(x: 0, y: 0, width: width, height: height)
+            image.setFillColor(gray: 1, alpha: 1)
+            image.fill(rect)
+            image.concatenate(page.getDrawingTransform(.cropBox, rect: rect, rotate: 0, preserveAspectRatio: false))
+            image.drawPDFPage(page)
+            TessBaseAPISetImage(handle, pixels.assumingMemoryBound(to: UInt8.self), Int32(width), Int32(height), 1, Int32(width))
+            defer { TessBaseAPIClear(handle) }
+            try Task.checkCancellation()
+            guard TessBaseAPIRecognize(handle, nil) == 0 else { throw ParoluError("La tekstrekono malsukcesis.") }
+            try Task.checkCancellation()
+            guard let iterator = TessBaseAPIGetIterator(handle) else { return [] }
+            defer { TessResultIteratorDelete(iterator) }
+            let level = RIL_TEXTLINE
+            var lines = [Line]()
+            repeat {
+                guard let output = TessResultIteratorGetUTF8Text(iterator, level) else { continue }
+                let text = String(cString: output).trimmed
+                TessDeleteText(output)
+                guard !text.isEmpty, let position = TessResultIteratorGetPageIterator(iterator) else { continue }
+                var (left, top, right, bottom): (Int32, Int32, Int32, Int32) = (0, 0, 0, 0)
+                guard TessPageIteratorBoundingBox(position, level, &left, &top, &right, &bottom) != 0 else { continue }
+                let rect = CGRect(x: CGFloat(left) / scale, y: CGFloat(Int32(height) - bottom) / scale,
+                                  width: CGFloat(right - left) / scale, height: CGFloat(bottom - top) / scale)
+                lines.append(Line(text: text, box: rect))
+            } while TessResultIteratorNext(iterator, level) != 0
+            return lines
+        }
+    }
+}

@@ -1,0 +1,103 @@
+import Foundation
+
+struct LibraryState: Codable {
+    var books: [Book] = []
+    var currentID: String?
+    var hiddenHistory: Set<String> = []
+
+    var history: [Book] {
+        books.filter { $0.lastRead != nil && !hiddenHistory.contains($0.id) }
+            .sorted { ($0.lastRead ?? .distantPast) > ($1.lastRead ?? .distantPast) }
+    }
+
+    mutating func remember(_ book: Book, opened: Bool = false) {
+        guard book.canRemember else { return }
+        var book = book
+        book.lastRead = Date()
+        if let index = books.firstIndex(where: { $0.id == book.id }) { books[index] = book }
+        else { books.append(book) }
+        if opened { hiddenHistory.remove(book.id) }
+        currentID = book.id
+    }
+
+    mutating func remove(_ id: String) {
+        guard books.contains(where: { $0.id == id && $0.classicID == nil }) else { return }
+        books.removeAll { $0.id == id }
+        hiddenHistory.remove(id)
+        if currentID == id { currentID = nil }
+    }
+}
+
+struct StateStore {
+    let directory: URL
+    init(directory: URL? = nil) throws {
+        if let directory { self.directory = directory }
+        else {
+            self.directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                         appropriateFor: nil, create: true).appendingPathComponent("Parolu", isDirectory: true)
+        }
+        try FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
+    }
+
+    func read<T: Decodable>(_ name: String, as type: T.Type) throws -> T? {
+        let path = directory.appendingPathComponent(name)
+        let backup = path.appendingPathExtension("bak")
+        if !FileManager.default.fileExists(atPath: path.path) && !FileManager.default.fileExists(atPath: backup.path) { return nil }
+        do { return try JSONDecoder().decode(type, from: Data(contentsOf: path)) }
+        catch {
+            if let bytes = try? Data(contentsOf: backup), let restored = try? JSONDecoder().decode(type, from: bytes) { return restored }
+            throw ParoluError("La konservitaj datumoj estas difektitaj: \(name).")
+        }
+    }
+
+    func write<T: Codable>(_ value: T, to name: String) throws {
+        let path = directory.appendingPathComponent(name)
+        let updated = try JSONEncoder().encode(value)
+        if FileManager.default.fileExists(atPath: path.path) {
+            let previous = try Data(contentsOf: path)
+            // Preserve a healthy existing backup when replacing an unreadable primary.
+            if (try? JSONDecoder().decode(T.self, from: previous)) != nil {
+                try previous.write(to: path.appendingPathExtension("bak"), options: .atomic)
+            }
+        }
+        try updated.write(to: path, options: .atomic)
+    }
+}
+
+enum Classics {
+    struct Entry: Decodable, Identifiable {
+        let id: String
+        let file: String
+        let title: String
+        let author: String
+        let description: String
+        let cover: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id = "Id", file = "File", title = "Title", author = "Author", description = "Description", cover = "Cover"
+        }
+
+        func book() async throws -> Book {
+            guard let file = Bundle.main.url(forResource: file, withExtension: nil, subdirectory: "Books") else {
+                throw ParoluError("Mankas la klasika verko “\(title)”.")
+            }
+            var book = try await DocumentImporter.read(file)
+            book.id = "classic:" + id
+            book.classicID = id
+            book.title = title
+            book.author = author
+            book.description = description
+            if book.cover == nil, let cover, let url = Bundle.main.url(forResource: cover, withExtension: nil, subdirectory: "Books") {
+                book.cover = try Data(contentsOf: url)
+            }
+            return book
+        }
+    }
+
+    static func catalog() throws -> [Entry] {
+        guard let file = Bundle.main.url(forResource: "catalog", withExtension: "json", subdirectory: "Books") else {
+            throw ParoluError("Mankas la katalogo de klasikaj verkoj.")
+        }
+        return try JSONDecoder().decode([Entry].self, from: Data(contentsOf: file))
+    }
+}

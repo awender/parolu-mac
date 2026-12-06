@@ -1,0 +1,172 @@
+"""Materialize pinned runtime files, capture provenance and validate final app bundles."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import urllib.request
+import zipfile
+
+BUILD = Path(os.environ["PAROLU_BUILD"])
+INPUTS = Path("BuildInputs")
+ASSEMBLED = BUILD / "assembled"
+RUNTIME_VERSION = "1.31.1"
+NUGET_HASH = "6871ccbc97f3d5bdb4095a1dcec33aa78d56f6ed8de5980ef5fa1d9f2e7c679a"
+
+
+def sha(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def command(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def prepare():
+    info = json.loads((INPUTS / "input-hashes.json").read_text())
+    for name, digest in info.items():
+        path = INPUTS / name
+        if not path.is_file() or sha(path) != digest:
+            raise RuntimeError(f"Stale or invalid build input: {name}")
+    package = BUILD / "ort.nupkg"
+    if not package.exists():
+        url = f"https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/{RUNTIME_VERSION}/microsoft.ml.onnxruntime.{RUNTIME_VERSION}.nupkg"
+        subprocess.run(["curl", "-fsSL", "--retry", "3", url, "-o", str(package)], check=True)
+    if sha(package) != NUGET_HASH:
+        raise RuntimeError("The Microsoft ONNX Runtime package does not match the pinned SHA-256.")
+    with zipfile.ZipFile(package) as archive:
+        def extract(name, destination):
+            target = INPUTS / destination
+            target.parent.mkdir(exist_ok=True, parents=True)
+            with archive.open(name) as source, target.open("wb") as stream:
+                shutil.copyfileobj(source, stream)
+        for name in archive.namelist():
+            if name.startswith("build/native/include/") and name.endswith(".h"):
+                extract(name, "ORTHeaders/" + Path(name).name)
+            elif name in {"LICENSE", "Privacy.md", "ThirdPartyNotices.txt"}:
+                extract(name, "Notices/ONNX-" + name)
+        extract("runtimes/osx-arm64/native/libonnxruntime.dylib", "ORTMac/libonnxruntime.dylib")
+        extract("runtimes/ios/native/onnxruntime.xcframework.zip", "ORTMobile/mobile.zip")
+    subprocess.run(["ditto", "-x", "-k", str(INPUTS / "ORTMobile/mobile.zip"), str(INPUTS / "ORTMobile")], check=True)
+    library_path = INPUTS / "ORTMac/libonnxruntime.dylib"
+    subprocess.run(["install_name_tool", "-id", "@rpath/libonnxruntime.dylib", str(library_path)], check=True)
+
+
+def destinations():
+    available = json.loads((BUILD / "devices.json").read_text())["devices"]
+    runtimes = sorted((key for key in available if ".iOS-" in key),
+                      key=lambda key: tuple(map(int, key.rsplit("iOS-", 1)[1].split("-"))), reverse=True)
+    for family in ("iPhone", "iPad"):
+        candidates = [(runtime, dev) for runtime in runtimes for dev in available[runtime]
+                      if dev.get("isAvailable") and dev["name"].startswith(family)]
+        if not candidates:
+            raise RuntimeError(f"No available {family} simulator")
+        runtime, device = candidates[0]
+        print(f"{family}\t{device['udid']}\t{device['name']} · {runtime}")
+
+
+def screenshots(platform, attachments):
+    src = Path(attachments)
+    manifest = json.loads((src / "manifest.json").read_text())
+    destination = ASSEMBLED / "screenshots" / platform
+    destination.mkdir(parents=True, exist_ok=True)
+    images = {}
+    for test in manifest:
+        for attachment in test["attachments"]:
+            title = attachment.get("suggestedHumanReadableName", "")
+            exported = attachment.get("exportedFileName")
+            for name in ("01-legilo", "02-klasikaj-verkoj", "03-sonlibroj"):
+                if name in title and exported:
+                    path = src / exported
+                    if path.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
+                        raise RuntimeError(f"Invalid PNG attachment for {platform}: {name}")
+                    shutil.copyfile(path, destination / f"{name}.png")
+                    images[name] = sha(path)
+    if len(images) != 3:
+        raise RuntimeError(f"Missing application captures for {platform}: {sorted(images)}")
+
+
+def value(bundle, mac):
+    with (bundle / ("Contents/Info.plist" if mac else "Info.plist")).open("rb") as stream:
+        return plistlib.load(stream)
+
+
+def validate(mac, ios):
+    facts = {}
+    source = json.loads((INPUTS / "input-hashes.json").read_text())
+    for label, app, is_mac in (("macOS", Path(mac), True), ("iOS-iPadOS", Path(ios), False)):
+        info = value(app, is_mac)
+        if info["CFBundleIdentifier"] != "hu.ilei.parolu.app":
+            raise RuntimeError("Unexpected application bundle ID.")
+        base = app / "Contents" if is_mac else app
+        extension = base / "PlugIns/Vera.appex"
+        voice = value(extension, is_mac)
+        if (voice["CFBundleIdentifier"] != "hu.ilei.parolu.app.vera"
+                or voice["CFBundleShortVersionString"] != info["CFBundleShortVersionString"]
+                or voice["CFBundleVersion"] != info["CFBundleVersion"]):
+            raise RuntimeError("The packaged Vera provider metadata does not match the app.")
+        binary = base / "MacOS/Parolu" if is_mac else base / "Parolu"
+        slices = command("lipo", "-archs", str(binary)).split()
+        if slices != ["arm64"]:
+            raise RuntimeError(f"Unexpected {label} architectures: {slices}")
+        platform = command("xcrun", "vtool", "-show-build", str(binary))
+        if ("platform MACOS" if is_mac else "platform IOS") not in platform or "IOSSIMULATOR" in platform:
+            raise RuntimeError(f"Incorrect Mach-O platform for {label}.")
+        families = info.get("UIDeviceFamily", [])
+        if not is_mac and sorted(families) != [1, 2]:
+            raise RuntimeError("The device app must support both iPhone and iPad.")
+        resources = base / "Resources" if is_mac else base
+        extension_resources = extension / "Contents/Resources" if is_mac else extension
+        for location in (resources, extension_resources):
+            for name in ("vera.onnx", "vera.onnx.json"):
+                relative = f"Runtime/{name}"
+                if sha(location / relative) != source[relative]:
+                    raise RuntimeError(f"{label} embedded Vera hash mismatch: {relative}")
+        for relative in (key for key in source if key.startswith("Books/") or key.endswith("epo.traineddata")):
+            if sha(resources / relative) != source[relative]:
+                raise RuntimeError(f"{label} embedded resource mismatch: {relative}")
+        icon_info = "CFBundleIconName" if is_mac else "CFBundleIcons"
+        if not (info.get(icon_info) or info.get("CFBundleIconFile")):
+            raise RuntimeError(f"Missing {label} app icon.")
+        linked_runtime = base / ("Frameworks/libonnxruntime.dylib" if is_mac else "Frameworks/onnxruntime.framework/onnxruntime")
+        if not linked_runtime.is_file():
+            raise RuntimeError(f"Missing packaged ONNX Runtime for {label}.")
+        if is_mac:
+            subprocess.run(["codesign", "--verify", "--deep", "--strict", str( app)], check=True)
+        facts[label] = {"architectures": slices, "families": families, "logicalVersion": info["CFBundleShortVersionString"],
+                        "buildVersion": info["CFBundleVersion"], "machO": platform, "signed": "ad hoc" if is_mac else "unsigned"}
+    versions = {(item["logicalVersion"], item["buildVersion"]) for item in facts.values()}
+    if len(versions) != 1:
+        raise RuntimeError("Application package versions differ.")
+    (BUILD / "bundle-facts.json").write_text(json.dumps(facts, indent=2))
+
+
+def manifest():
+    source = json.loads((INPUTS / "input-hashes.json").read_text())
+    files = {path.relative_to(ASSEMBLED).as_posix(): {"bytes": path.stat().st_size, "sha256": sha(path)}
+             for path in sorted(ASSEMBLED.rglob("*")) if path.is_file()}
+    checks = dict(line.split("\t", 1) for line in (BUILD / "checks.tsv").read_text().splitlines())
+    value = {
+        "sourceSHA": os.environ.get("GITHUB_SHA") or command("git", "rev-parse", "HEAD"),
+        "runID": os.environ.get("GITHUB_RUN_ID"),
+        "runner": command("sw_vers"),
+        "xcode": (BUILD / "xcode.txt").read_text().strip(),
+        "bundles": json.loads((BUILD / "bundle-facts.json").read_text()),
+        "modelSourceSHA256": {name: digest for name, digest in source.items() if name.startswith("Runtime/vera.")},
+        "configuration": "Release",
+        "screenshots": "Debug, native XCUITest attachments, same source revision",
+        "verification": checks,
+        "files": files,
+        "gaps": ["No notarization or Developer ID signing", "No iPhone/iPad provisioning or physical-device installation",
+                 "System voice registration and other-app accessibility require platform permissions and verification"],
+    }
+    (ASSEMBLED / "release-info.json").write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+actions = {"prepare": prepare, "destinations": destinations, "screenshots": screenshots, "validate": validate, "manifest": manifest}
+actions[sys.argv[1]](*sys.argv[2:])

@@ -1,0 +1,191 @@
+name: Parolu
+options:
+  bundleIdPrefix: hu.ilei.parolu
+  developmentLanguage: eo
+  deploymentTarget:
+    macOS: '14.0'
+    iOS: '17.0'
+  createIntermediateGroups: true
+  xcodeVersion: '26.4'
+configs:
+  Debug: debug
+  Release: release
+configFiles:
+  Debug: Config/Version.xcconfig
+  Release: Config/Version.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ''
+packages:
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation.git
+    exactVersion: 0.9.20
+  SwiftSoup:
+    url: https://github.com/scinfu/SwiftSoup.git
+    exactVersion: 2.8.8
+  Tesseract:
+    url: https://github.com/lexiaoyao20/tesseract-Apple.git
+    exactVersion: 5.5.2
+  LAME:
+    url: https://github.com/BB9z/LAME-xcframework.git
+    exactVersion: 3.100.3
+targetTemplates:
+  App:
+    type: application
+    sources:
+      - Sources/App
+      - Sources/Core
+      - Sources/Native
+      - path: Resources/Assets.xcassets
+      - path: BuildInputs/Runtime
+        type: folder
+        buildPhase: resources
+      - path: BuildInputs/Books
+        type: folder
+        buildPhase: resources
+      - path: BuildInputs/Notices
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: Parolu
+        PRODUCT_BUNDLE_IDENTIFIER: hu.ilei.parolu.app
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Parolu!
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Native/ParoluNative.h
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/BuildInputs/ORTHeaders"
+    dependencies:
+      - package: ZIPFoundation
+      - package: SwiftSoup
+      - package: LAME
+      - package: Tesseract
+        product: Tesseract
+  Voice:
+    type: app-extension
+    sources:
+      - Sources/Extension
+      - Sources/Core/Document.swift
+      - Sources/Core/TextPipeline.swift
+      - Sources/Core/VeraText.swift
+      - Sources/Core/RomanPatterns.swift
+      - Sources/Core/VeraPhonemizer.swift
+      - Sources/Core/VeraConfiguration.swift
+      - Sources/Core/VeraEngine.swift
+      - Sources/Native
+      - path: BuildInputs/Runtime
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_NAME: Vera
+        PRODUCT_BUNDLE_IDENTIFIER: hu.ilei.parolu.app.vera
+        INFOPLIST_FILE: Config/Voice-Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Native/ParoluNative.h
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/BuildInputs/ORTHeaders"
+        APPLICATION_EXTENSION_API_ONLY: YES
+targets:
+  ParoluMac:
+    templates: [App]
+    platform: macOS
+    settings:
+      base:
+        ARCHS: arm64
+        CODE_SIGN_IDENTITY: '-'
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
+    dependencies:
+      - target: VeraMac
+      - framework: BuildInputs/ORTMac/libonnxruntime.dylib
+        embed: true
+        codeSign: true
+  VeraMac:
+    templates: [Voice]
+    platform: macOS
+    settings:
+      base:
+        ARCHS: arm64
+        CODE_SIGN_IDENTITY: '-'
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @loader_path/../../../../Frameworks"
+    dependencies:
+      - framework: BuildInputs/ORTMac/libonnxruntime.dylib
+        embed: false
+  ParoluMobile:
+    templates: [App]
+    platform: iOS
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+    dependencies:
+      - target: VeraMobile
+      - framework: BuildInputs/ORTMobile/onnxruntime.xcframework
+        embed: true
+        codeSign: true
+  VeraMobile:
+    templates: [Voice]
+    platform: iOS
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1,2"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../../Frameworks"
+    dependencies:
+      - framework: BuildInputs/ORTMobile/onnxruntime.xcframework
+        embed: false
+  ParoluMacTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - Tests/Core
+      - path: Tests/Fixtures
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        ARCHS: arm64
+        CODE_SIGN_IDENTITY: '-'
+    dependencies:
+      - target: ParoluMac
+  ParoluMacUI:
+    type: bundle.ui-testing
+    platform: macOS
+    sources: [Tests/UI]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        ARCHS: arm64
+        CODE_SIGN_IDENTITY: '-'
+    dependencies:
+      - target: ParoluMac
+  ParoluMobileUI:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests/UI]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+    dependencies:
+      - target: ParoluMobile
+schemes:
+  Parolu-macOS:
+    build:
+      targets:
+        ParoluMac: all
+    test:
+      config: Debug
+      targets: [ParoluMacTests, ParoluMacUI]
+  Parolu-iOS:
+    build:
+      targets:
+        ParoluMobile: all
+    test:
+      config: Debug
+      targets: [ParoluMobileUI]
