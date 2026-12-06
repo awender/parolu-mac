@@ -200,6 +200,7 @@ def ui_diagnostics(attachments):
 
 
 def partial_manifest():
+    source = json.loads((INPUTS / "input-hashes.json").read_text())
     checks = dict(line.split("\t", 1) for line in (BUILD / "checks.tsv").read_text().splitlines())
     facts = bundle_facts()
     verified = {platform: package for platform, result, package in (
@@ -220,6 +221,7 @@ def partial_manifest():
         "configuration": "Release" if verified else "Debug",
         "screenshots": "Debug, native XCUITest attachments, same source revision",
         "bundles": {platform: facts[platform] for platform in verified},
+        "modelSourceSHA256": {name: digest for name, digest in source.items() if name.startswith("Runtime/vera.")},
         "verification": checks,
         "files": files,
         "partial": True,

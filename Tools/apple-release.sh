@@ -70,8 +70,11 @@ capture() {
   fi
   local attachments="$build/attachments-$platform"
   mkdir -p "$attachments"
-  xcrun xcresulttool export attachments --path "$result" --output-path "$attachments" || return 1
-  python3 Tools/release_checks.py screenshots "$platform" "$attachments" || return 1
+  if ! xcrun xcresulttool export attachments --path "$result" --output-path "$attachments" ||
+    ! python3 Tools/release_checks.py screenshots "$platform" "$attachments"; then
+    mark "$platform" screenshot-export-failed
+    return 1
+  fi
   mark "$platform" passed
 }
 mac_ui_failed=0
@@ -80,7 +83,10 @@ ui_failed=0
 if xcodebuild "${common[@]}" -scheme Parolu-iOS -configuration Debug -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath "$build/mobile-tests" -only-testing:ParoluMobileUI build-for-testing \
   ARCHS=arm64 CODE_SIGNING_ALLOWED=NO > "$build/mobile-simulator.log" 2>&1; then
-  python3 Tools/release_checks.py destinations > "$build/sim-destinations.tsv"
+  if ! python3 Tools/release_checks.py destinations > "$build/sim-destinations.tsv"; then
+    mark simulatorDestinations incomplete
+    ui_failed=1
+  fi
   while IFS=$'\t' read -r platform device name; do
     printf '%s destination: %s (%s)\n' "$platform" "$name" "$device"
     if ! xcrun simctl boot "$device" && ! xcrun simctl list devices booted | grep -q "$device"; then
