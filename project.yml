@@ -97,6 +97,7 @@ targets:
       base:
         ARCHS: arm64
         CODE_SIGN_IDENTITY: '-'
+        LIBRARY_SEARCH_PATHS: "$(inherited) $(SRCROOT)/BuildInputs/ORTMac"
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
     dependencies:
       - target: VeraMac
@@ -110,6 +111,7 @@ targets:
       base:
         ARCHS: arm64
         CODE_SIGN_IDENTITY: '-'
+        LIBRARY_SEARCH_PATHS: "$(inherited) $(SRCROOT)/BuildInputs/ORTMac"
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @loader_path/../../../../Frameworks"
     dependencies:
       - framework: BuildInputs/ORTMac/libonnxruntime.dylib
