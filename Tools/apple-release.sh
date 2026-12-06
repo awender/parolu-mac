@@ -7,10 +7,8 @@ build="$root/.build"
 out="$build/assembled"
 mkdir -p "$build" "$out" "$build/tools"
 export PAROLU_BUILD="$build"
-mount=""
 finish() {
   local status=$?
-  if [[ -n "$mount" ]]; then hdiutil detach "$mount" >/dev/null 2>&1 || true; fi
   if [[ "$status" != 0 && ! -f "$out/release-info.json" && -f "$build/checks.tsv" ]]; then
     python3 Tools/release_checks.py partial-manifest || true
   fi
@@ -110,13 +108,19 @@ else
   ui_failed=1
 fi
 
-if [[ "$mac_ui_failed" == 0 ]]; then
+package_mac() (
+  set -e
   xcodebuild "${common[@]}" -scheme Parolu-macOS -configuration Release -destination 'generic/platform=macOS' \
     -derivedDataPath "$build/mac-release" build CODE_SIGNING_ALLOWED=NO > "$build/mac-release.log" 2>&1 || {
       diagnose "$build/mac-release.log"; exit 1;
     }
   mac="$build/mac-release/Build/Products/Release/Parolu.app"
-  codesign --force --sign - "$mac/Contents/Frameworks/libonnxruntime.dylib"
+  # Xcode can strip the development headers and module maps from embedded frameworks.
+  # Sign the runtime copies after embedding, before signing their containing app.
+  for framework in "$mac/Contents/Frameworks/"*.framework "$mac/Contents/Frameworks/"*.dylib; do
+    [[ -e "$framework" ]] || continue
+    codesign --force --sign - "$framework"
+  done
   codesign --force --sign - --entitlements Config/VeraMac.entitlements "$mac/Contents/PlugIns/Vera.appex"
   codesign --force --sign - "$mac"
   codesign --verify --deep --strict --verbose=2 "$mac"
@@ -127,6 +131,7 @@ if [[ "$mac_ui_failed" == 0 ]]; then
   hdiutil create -quiet -volname 'Parolu!' -srcfolder "$stage" -fs HFS+ -format UDZO "$out/Parolu-macOS.dmg"
   mount="$build/dmg-mounted"
   mkdir "$mount"
+  trap 'hdiutil detach "$mount" >/dev/null 2>&1 || true' EXIT
   hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$out/Parolu-macOS.dmg"
   python3 Tools/release_checks.py validate macOS "$mount/Parolu.app"
 
@@ -141,9 +146,10 @@ if [[ "$mac_ui_failed" == 0 ]]; then
   kill -TERM "$app_pid"
   wait "$app_pid" || true
   mark packagedMacLaunch passed
-fi
+)
 
-if [[ "$ui_failed" == 0 ]]; then
+package_mobile() (
+  set -e
   xcodebuild "${common[@]}" -scheme Parolu-iOS -configuration Release -destination 'generic/platform=iOS' \
     -derivedDataPath "$build/mobile-release" build ARCHS=arm64 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO > "$build/mobile-release.log" 2>&1 || {
       diagnose "$build/mobile-release.log"; exit 1;
@@ -158,6 +164,24 @@ if [[ "$ui_failed" == 0 ]]; then
   ditto -x -k "$out/Parolu-iOS-iPadOS.ipa" "$build/ipa-verify"
   python3 Tools/release_checks.py validate iOS-iPadOS "$build/ipa-verify/Payload/Parolu.app"
   mark packagedMobileValidation passed
+)
+
+# Package the platforms independently so a failure cannot hide the other bundle's result.
+set +e
+if [[ "$mac_ui_failed" == 0 ]]; then
+  package_mac
+  if [[ "$?" != 0 ]]; then
+    mark packagedMacValidation failed
+    mac_ui_failed=1
+  fi
 fi
+if [[ "$ui_failed" == 0 ]]; then
+  package_mobile
+  if [[ "$?" != 0 ]]; then
+    mark packagedMobileValidation failed
+    ui_failed=1
+  fi
+fi
+set -e
 if [[ "$mac_ui_failed" != 0 || "$ui_failed" != 0 ]]; then exit 1; fi
 python3 Tools/release_checks.py manifest
