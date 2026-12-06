@@ -93,13 +93,35 @@ enum PDFImport {
             }) { merged[candidate.key, default: []].append(word) }
             else { outside.append(word) }
         }
-        guard let top = boxes.values.map(\.maxY).max() else { return rows(native + extra) }
-        let before = outside.filter { $0.box.midY >= top }
-        let after = outside.filter { $0.box.midY < top }
-        return rows(before) + merged.keys.sorted().flatMap { rows(merged[$0, default: []]) } + rows(after)
+        var remaining = lineGroups(outside)
+        var result = [String]()
+        for (index, key) in merged.keys.sorted().enumerated() {
+            guard let box = boxes[key] else { continue }
+            var deferred = [[Word]]()
+            for line in remaining {
+                let bounds = line.reduce(CGRect.null) { $0.union($1.box) }
+                let sameColumn = bounds.maxX >= box.minX && bounds.minX <= box.maxX
+                if bounds.midY >= box.maxY, index == 0 || sameColumn {
+                    result.append(lineText(line))
+                } else {
+                    deferred.append(line)
+                }
+            }
+            remaining = deferred
+            result += rows(merged[key, default: []])
+        }
+        return result + remaining.map(lineText)
     }
 
     private static func rows(_ words: [Word]) -> [String] {
+        lineGroups(words).map(lineText)
+    }
+
+    private static func lineText(_ words: [Word]) -> String {
+        words.sorted { $0.box.minX < $1.box.minX }.map(\.text).joined(separator: " ")
+    }
+
+    private static func lineGroups(_ words: [Word]) -> [[Word]] {
         var lines = [[Word]]()
         for word in words.sorted(by: { $0.box.midY > $1.box.midY }) {
             if let last = lines.last?.first,
@@ -109,7 +131,7 @@ enum PDFImport {
                 lines.append([word])
             }
         }
-        return lines.map { $0.sorted { $0.box.minX < $1.box.minX }.map(\.text).joined(separator: " ") }
+        return lines
     }
 
     private static func normalize(_ text: String) -> String {
