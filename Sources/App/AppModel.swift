@@ -67,7 +67,9 @@ final class AppModel: ObservableObject {
             classics = try Classics.catalog()
             if let existing = library.books.first(where: { $0.id == library.currentID }) { activate(existing, opened: false) }
             if uiTest {
-                activate(Book.personal("La fenestro restis malfermita.\n\nMia fratino metis freŝajn florojn sur la kuirejan tablon.\n\nĈu vi jam trovis la ŝlosilon de la malantaŭa pordo?"))
+                var sample = Book.personal("La fenestro restis malfermita.\n\nMia fratino metis freŝajn florojn sur la kuirejan tablon.\n\nĈu vi jam trovis la ŝlosilon de la malantaŭa pordo?")
+                sample.id = "00000000-0000-4000-8000-000000000001"
+                activate(sample)
             }
         } catch { report(error) }
     }
