@@ -1,0 +1,53 @@
+name: Apple validation
+on:
+  push:
+    branches: [ci-validation]
+  workflow_dispatch:
+    inputs:
+      blobs:
+        description: Encrypted input blob identifiers
+        required: true
+      input_sha256:
+        description: SHA-256 of encrypted input
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: apple-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  apple:
+    if: github.ref == 'refs/heads/ci-validation' && (github.event_name == 'workflow_dispatch' || vars.PAROLU_INPUT_SOURCE == github.sha)
+    runs-on: macos-26
+    timeout-minutes: 85
+    env:
+      PAROLU_BLOBS: ${{ inputs.blobs || vars.PAROLU_INPUT_BLOBS }}
+      PAROLU_INPUT_DIGEST: ${{ inputs.input_sha256 || vars.PAROLU_INPUT_DIGEST }}
+    steps:
+      - name: Check out the candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Materialize reviewed build inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAROLU_TRANSFER_KEY: ${{ secrets.PAROLU_TRANSFER_KEY }}
+        run: |
+          python3 -m venv .build/transfer-env
+          .build/transfer-env/bin/pip install --disable-pip-version-check cryptography==46.0.3
+          .build/transfer-env/bin/python Tools/transfer.py receive
+      - name: Build, test and package
+        run: bash Tools/apple-release.sh
+      - name: Encrypt the verified output
+        if: always() && hashFiles('.build/assembled/release-info.json') != ''
+        env:
+          PAROLU_TRANSFER_KEY: ${{ secrets.PAROLU_TRANSFER_KEY }}
+        run: .build/transfer-env/bin/python Tools/transfer.py seal-output
+      - name: Transfer the result
+        if: always() && hashFiles('.build/parolu-output.aes') != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: parolu-${{ github.sha }}
+          path: .build/parolu-output.aes
+          if-no-files-found: error
+          retention-days: 7

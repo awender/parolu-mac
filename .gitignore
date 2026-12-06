@@ -1,0 +1,14 @@
+/DIST/
+/.build/
+/BuildInputs/
+DerivedData/
+*.xcarchive/
+*.xcresult/
+xcuserdata/
+.DS_Store
+*.p12
+*.mobileprovision
+.env
+/AGENTS.md
+/Parolu.xcodeproj/
+__pycache__/
