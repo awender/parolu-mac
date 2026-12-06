@@ -50,6 +50,12 @@ capture() {
   else
     diagnose "$build/$platform.log"
     mark "$platform" failed
+    local diagnostics="$build/attachments-$platform"
+    mkdir -p "$diagnostics"
+    if xcrun xcresulttool export attachments --path "$result" --output-path "$diagnostics"; then
+      python3 Tools/release_checks.py screenshots "$platform" "$diagnostics" || true
+    fi
+    python3 Tools/release_checks.py partial-manifest
     return 1
   fi
   local attachments="$build/attachments-$platform"

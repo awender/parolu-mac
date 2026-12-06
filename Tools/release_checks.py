@@ -172,5 +172,24 @@ def manifest():
     (ASSEMBLED / "release-info.json").write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-actions = {"prepare": prepare, "destinations": destinations, "screenshots": screenshots, "validate": validate, "manifest": manifest}
+def partial_manifest():
+    files = {path.relative_to(ASSEMBLED).as_posix(): {"bytes": path.stat().st_size, "sha256": sha(path)}
+             for path in sorted(ASSEMBLED.rglob("*.png")) if path.is_file()}
+    if not files:
+        return
+    value = {
+        "sourceSHA": os.environ.get("GITHUB_SHA") or command("git", "rev-parse", "HEAD"),
+        "runID": os.environ.get("GITHUB_RUN_ID"),
+        "runner": command("sw_vers"),
+        "xcode": (BUILD / "xcode.txt").read_text().strip(),
+        "configuration": "Debug",
+        "verification": dict(line.split("\t", 1) for line in (BUILD / "checks.tsv").read_text().splitlines()),
+        "files": files,
+        "partial": True,
+    }
+    (ASSEMBLED / "release-info.json").write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+actions = {"prepare": prepare, "destinations": destinations, "screenshots": screenshots, "validate": validate,
+           "manifest": manifest, "partial-manifest": partial_manifest}
 actions[sys.argv[1]](*sys.argv[2:])

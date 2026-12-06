@@ -20,10 +20,10 @@ final class WorkspaceTests: XCTestCase {
         capture("02-klasikaj-verkoj", app)
 
         open("export", title: "Sonlibroj", in: app)
-        let chapters = app.descendants(matching: .any).matching(identifier: "export-chapters").firstMatch
-        XCTAssertTrue(chapters.waitForExistence(timeout: 12), app.debugDescription)
         let sectionTitle = app.descendants(matching: .any).matching(identifier: "export-chapters-title").firstMatch
-        XCTAssertTrue(contains("Ĉapitroj", element: chapters) || (sectionTitle.exists && contains("Ĉapitroj", element: sectionTitle)), chapters.debugDescription)
+        XCTAssertTrue(sectionTitle.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(contains("Ĉapitroj", element: sectionTitle), sectionTitle.debugDescription)
+        XCTAssertTrue(app.buttons["Elekti ĉiujn"].firstMatch.exists, app.debugDescription)
         capture("03-sonlibroj", app)
     }
 
