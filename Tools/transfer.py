@@ -238,7 +238,8 @@ def main() -> None:
     parser.add_argument("--commit")
     parser.add_argument("--submit-only", action="store_true", help="Leave monitoring and retrieval to the caller.")
     parser.add_argument("--dist", type=Path, default=ROOT / "DIST", help="Verified output directory for publish-dist.")
-    parser.add_argument("--notes", type=Path, help="Public release notes with corresponding-source and notice links.")
+    parser.add_argument("--notes", type=Path, default=ROOT / "Config" / "PublicRelease.md",
+                        help="Public release notes with third-party notices and source links.")
     parser.add_argument("--push-reviewed", action="store_true",
                         help="Fast-forward origin/main to the verified source before public distribution.")
     args = parser.parse_args()
@@ -253,8 +254,6 @@ def main() -> None:
     elif args.command == "seal-output":
         seal_output()
     elif args.command == "publish-dist":
-        if not args.notes:
-            parser.error("--notes is required for public distribution")
         from publish_dist import publish
 
         publish(args.dist.resolve(), args.notes.resolve(strict=True), push_reviewed=args.push_reviewed)

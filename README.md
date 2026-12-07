@@ -14,13 +14,13 @@ The DMG uses ad hoc signing. The IPA is a candidate for end-user re-signing with
 
 ### Public release distribution
 
-After review, validation, local DIST retrieval and cleanup, run `python Tools/transfer.py publish-dist --push-reviewed --notes <release-notes.md>` as the final release command. It fast-forwards `origin/main` to the verified commit and proceeds to upload automatically. For a retry or when the verified source is already on `origin/main`, omit `--push-reviewed`. Use `--dist <verified-directory>` when publishing from verified staging. Use the existing GitHub CLI login with read access to the development repository and release write access to `awender/parolu-mac-releases`. Confirm embedded asset redistribution rights and include public links to the matching corresponding source and notices in the release notes. Those links must stay accessible independently of development repository visibility.
+After review, validation, local DIST retrieval and cleanup, run `python Tools/transfer.py publish-dist --push-reviewed` as the final release command. It fast-forwards `origin/main` to the verified commit and proceeds to upload automatically. For a retry or when the verified source is already on `origin/main`, omit `--push-reviewed`. Use `--dist <verified-directory>` when publishing from verified staging. Use the existing GitHub CLI login with read access to the development repository and release write access to `awender/parolu-mac-releases`. The command uses `Config/PublicRelease.md` by default. Keep the third-party source and notice links available independently of development repository visibility.
 
 The command publishes the verified DMG and shared iPhone/iPad IPA to the [public distribution repository](https://github.com/awender/parolu-mac-releases) under the actual bundle version. It verifies both anonymous `releases/latest/download/` links and retains previous versions. The existing verified DIST can be reused after a publication failure.
 
 ## Source and licenses
 
-Parolu! source uses GPL-3.0-or-later. The Esperanto logic, original artwork and shipped fixture expectations were adapted from the Windows Parolu! reference at `df10687593f945f9b2f7fe14ee7daf40c72fda99`. The Vera phonemizer derives from ONNX Player revision `7993acecf3d014dcbf22b6ca6a0b2ff8cadd1727`. The `simple.doc` fixture originates from Apache POI.
+Parolu! application source is proprietary. The [application license](LICENSE) is bundled with the installers. The Esperanto logic, original artwork and shipped fixture expectations were adapted from the Windows Parolu! reference at `df10687593f945f9b2f7fe14ee7daf40c72fda99`. The Vera phonemizer derives from ONNX Player revision `7993acecf3d014dcbf22b6ca6a0b2ff8cadd1727`. The `simple.doc` fixture originates from Apache POI.
 
 - [Microsoft ONNX Runtime package 1.31.1](https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime/1.31.1)
 - [ZIPFoundation 0.9.20](https://github.com/weichsel/ZIPFoundation/tree/0.9.20) and [SwiftSoup 2.8.8](https://github.com/scinfu/SwiftSoup/tree/2.8.8)
@@ -28,4 +28,4 @@ Parolu! source uses GPL-3.0-or-later. The Esperanto logic, original artwork and 
 - [Tesseract 5.5.2 Apple packaging](https://github.com/lexiaoyao20/tesseract-Apple/tree/5.5.2), [Tesseract source](https://github.com/tesseract-ocr/tesseract), [Esperanto OCR data](https://github.com/tesseract-ocr/tessdata_fast)
 - [LAME Apple packaging 3.100.3](https://github.com/BB9z/LAME-xcframework/tree/3.100.3) and [LAME source](https://lame.sourceforge.io/)
 
-The supplied Vera model and EPUBs are independent build inputs. Redistributors must have appropriate rights and provide the applicable corresponding source and notices.
+The supplied Vera model and EPUBs are independent build inputs. Third-party components retain their own licenses. The public release notes identify the corresponding source of the bundled LAME framework.

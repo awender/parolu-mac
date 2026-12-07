@@ -46,6 +46,8 @@ targetTemplates:
       - path: Resources/Assets.xcassets
       - path: Resources/swift-cmark-COPYING.txt
         buildPhase: resources
+      - path: LICENSE
+        buildPhase: resources
       - path: BuildInputs/Runtime
         type: folder
         buildPhase: resources

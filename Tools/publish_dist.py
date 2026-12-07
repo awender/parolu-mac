@@ -1,12 +1,15 @@
 """Publish verified Parolu installers from the final Windows release stage."""
 
+import io
 import json
 from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+import zipfile
 
-from transfer import run, sha
+from transfer import BUILD, aead, run, sha
 
 DEVELOPMENT = "awender/parolu-mac"
 DISTRIBUTION = "awender/parolu-mac-releases"
@@ -45,6 +48,17 @@ def releases() -> list[dict]:
     return [release for batch in batches for release in batch]
 
 
+def check_ci_manifest(directory: Path, commit: str, run_id: str) -> None:
+    key = bytes.fromhex((BUILD / f"transfer-{commit}.key").read_text())
+    with TemporaryDirectory() as temporary:
+        run("gh", "run", "download", run_id, "--repo", DEVELOPMENT, "-n", f"parolu-{commit}", "--dir", temporary)
+        encrypted = (Path(temporary) / "parolu-output.aes").read_bytes()
+        data = aead(encrypted, key, b"parolu-build-output-v1", decrypt=True)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            if archive.read("release-info.json") != (directory / "release-info.json").read_bytes():
+                raise RuntimeError("The local DIST manifest differs from the authenticated CI manifest.")
+
+
 def missing_assets(release: dict, manifest: dict) -> list[str]:
     missing = dict.fromkeys(PACKAGES)
     for asset in release["assets"]:
@@ -57,6 +71,13 @@ def missing_assets(release: dict, manifest: dict) -> list[str]:
             raise RuntimeError(f"Release asset differs from the verified DIST: {name}")
         del missing[name]
     return list(missing)
+
+
+def remove_failed_uploads(release: dict) -> None:
+    for asset in release["assets"][:]:
+        if asset["name"] in PACKAGES and asset["state"] == "starter" and asset["size"] == 0:
+            run("gh", "api", "--method", "DELETE", f"repos/{DISTRIBUTION}/releases/assets/{asset['id']}")
+            release["assets"].remove(asset)
 
 
 def anonymous_latest() -> dict | None:
@@ -81,6 +102,7 @@ def publish(directory: Path, notes: Path, *, push_reviewed: bool = False) -> Non
             or run_info["path"].split("@")[0] != ".github/workflows/apple.yml"
             or run_info["status"] != "completed" or run_info["conclusion"] != "success"):
         raise RuntimeError("DIST does not match a successful Apple validation run.")
+    check_ci_manifest(directory, commit, run_id)
     repo = json.loads(run("gh", "api", f"repos/{DISTRIBUTION}"))
     if repo["full_name"] != DISTRIBUTION or repo["visibility"] != "public":
         raise RuntimeError("The release repository must be public.")
@@ -100,15 +122,16 @@ def publish(directory: Path, notes: Path, *, push_reviewed: bool = False) -> Non
                 != f"https://github.com/{DEVELOPMENT}.git"):
             raise RuntimeError("Finalization requires a clean main at the verified commit and its expected origin.")
         run("git", "push", "origin", f"{commit}:refs/heads/main")
-    comparison = json.loads(run("gh", "api", f"repos/{DEVELOPMENT}/compare/{commit}...main", "--jq", ".status"))
+    comparison = run("gh", "api", f"repos/{DEVELOPMENT}/compare/{commit}...main", "--jq", ".status").decode().strip()
     if comparison not in ("ahead", "identical"):
         raise RuntimeError("The verified DIST source must already be on the development default branch.")
     if release is None:
         run("gh", "release", "create", tag, "--repo", DISTRIBUTION, "--draft", "--latest=false",
             "--title", f"Parolu! {tag[1:]}", "--notes-file", str(notes))
         release = next(item for item in releases() if item["tag_name"] == tag)
-    pending = missing_assets(release, manifest)
     if release["draft"]:
+        remove_failed_uploads(release)
+        pending = missing_assets(release, manifest)
         if pending:
             run("gh", "release", "upload", tag, "--repo", DISTRIBUTION,
                 *(str(directory / name) for name in pending))
@@ -117,7 +140,7 @@ def publish(directory: Path, notes: Path, *, push_reviewed: bool = False) -> Non
             raise RuntimeError("Draft is missing verified installers.")
         run("gh", "release", "edit", tag, "--repo", DISTRIBUTION, "--notes-file", str(notes),
             "--draft=false", "--latest")
-    elif pending or release["prerelease"]:
+    elif missing_assets(release, manifest) or release["prerelease"]:
         raise RuntimeError("Existing published release is incomplete or marked as a prerelease.")
 
     latest = anonymous_latest()

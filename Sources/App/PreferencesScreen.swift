@@ -57,8 +57,8 @@ struct InformationScreen: View {
                     Text("Esperanta dokumentlegilo, biblioteko kaj sonlibro-kreilo kun la senreta neŭra voĉo Vera.")
                     Link("Retejo de ILEI", destination: URL(string: "https://ilei.hu/")!)
                     Link("Kontakti la programiston", destination: URL(string: "mailto:awshsea@gmail.com")!)
-                    Link("Fontkodo kaj permesiloj", destination: URL(string: "https://github.com/awender/parolu-mac")!)
-                    Text("© \(Calendar.current.component(.year, from: Date())) awshsea · GPL-3.0-or-later")
+                    Link("Elŝutoj kaj permesiloj", destination: URL(string: "https://github.com/awender/parolu-mac-releases/releases/latest")!)
+                    Text("© \(Calendar.current.component(.year, from: Date())) awshsea")
                         .font(.footnote).foregroundStyle(.secondary)
                 } else {
                     help("Legilo", "Malfermu dokumenton, aŭ kreu propran tekston. Elektu vorton aŭ tekstoparton por eklegi de tie. Uzu la sagojn kaj la paŝelektilon por salti inter frazoj, alineoj kaj sekcioj. En PDF vi povas iri al fizika paĝo.")
