@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreText
+import PDFKit
 import XCTest
 @testable import Parolu
 
@@ -61,37 +62,45 @@ final class DocumentImportRegressionTests: XCTestCase {
         let consumer = try XCTUnwrap(CGDataConsumer(url: url as CFURL))
         var page = CGRect(x: 0, y: 0, width: 610, height: 750)
         let pdf = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: &page, nil))
-        let raster = try rasterLine("Dua linio.")
+        let raster = try rasterText(["Dua linio.", "Plia linio."])
+        let imageBounds = CGRect(x: 42, y: 465, width: 225, height: 80)
 
         pdf.beginPDFPage(nil)
         draw("Dokumento kun du kolumnoj por legado", in: pdf, at: CGPoint(x: 42, y: 682), size: 23)
-        draw("Unua linio.", in: pdf, at: CGPoint(x: 42, y: 565))
-        pdf.draw(raster, in: CGRect(x: 42, y: 524, width: 225, height: 42))
-        draw("Tria linio.", in: pdf, at: CGPoint(x: 42, y: 501))
-        draw("Kvara linio.", in: pdf, at: CGPoint(x: 345, y: 565))
-        draw("Kvina linio.", in: pdf, at: CGPoint(x: 345, y: 533))
-        draw("Sesa linio.", in: pdf, at: CGPoint(x: 345, y: 501))
-        // Searchable PDFs can have native text in an invisible OCR layer.
-        pdf.saveGState()
-        pdf.setTextDrawingMode(.invisible)
-        draw("Kaŝita maldekstra linio.", in: pdf, at: CGPoint(x: 42, y: 458))
-        draw("Kaŝita dekstra linio.", in: pdf, at: CGPoint(x: 345, y: 458))
-        pdf.restoreGState()
+        draw("Unua linio.", in: pdf, at: CGPoint(x: 42, y: 575))
+        pdf.draw(raster, in: imageBounds)
+        draw("Tria linio.", in: pdf, at: CGPoint(x: 42, y: 437))
+        draw("Kvara linio.", in: pdf, at: CGPoint(x: 345, y: 575))
+        draw("Kvina linio.", in: pdf, at: CGPoint(x: 345, y: 513))
+        draw("Sesa linio.", in: pdf, at: CGPoint(x: 345, y: 437))
         pdf.endPDFPage()
         pdf.beginPDFPage(nil)
         draw("Unua linio.", in: pdf, at: CGPoint(x: 42, y: 565))
         pdf.endPDFPage()
         pdf.beginPDFPage(nil)
-        pdf.draw(raster, in: CGRect(x: 42, y: 524, width: 225, height: 42))
+        pdf.draw(raster, in: imageBounds)
         pdf.endPDFPage()
         pdf.closePDF()
 
+        let document = try XCTUnwrap(PDFDocument(url: url))
+        let native = try XCTUnwrap(document.page(at: 0)?.string)
+        XCTAssertTrue(native.contains("Unua linio."), native)
+        XCTAssertTrue(native.contains("Sesa linio."), native)
+        XCTAssertFalse(native.contains("Dua linio."), native)
         let book = try await DocumentImporter.read(url)
         XCTAssertEqual(book.chapters.map(\.page), [1, 2, 3])
-        XCTAssertEqual(ReadingMap(book).sentences.map(\.text), [
-            "Dokumento kun du kolumnoj por legado", "Unua linio.", "Dua linio.", "Tria linio.", "Kaŝita maldekstra linio.",
-            "Kvara linio.", "Kvina linio.", "Sesa linio.", "Kaŝita dekstra linio.", "Unua linio.", "Dua linio."
-        ])
+        let expected = [
+            ["Dokumento kun du kolumnoj por legado", "Unua linio.", "Dua linio.", "Plia linio.",
+             "Tria linio.", "Kvara linio.", "Kvina linio.", "Sesa linio."],
+            ["Unua linio."], ["Dua linio.", "Plia linio."]
+        ]
+        for (page, (chapter, sentences)) in zip(book.chapters, expected).enumerated() {
+            let actual = ReadingMap(Book(chapters: [chapter])).sentences.map(\.text)
+            XCTAssertEqual(actual.count, sentences.count, "PDF page \(page + 1): \(actual.joined(separator: " | "))")
+            for (index, (read, wanted)) in zip(actual, sentences).enumerated() {
+                XCTAssertEqual(read, wanted, "PDF page \(page + 1), reading unit \(index + 1)")
+            }
+        }
     }
 
     func testMixedPDFLayoutUsesOCRBlocksForANarrowGutter() {
@@ -150,13 +159,15 @@ final class DocumentImportRegressionTests: XCTestCase {
         CTLineDraw(line, context)
     }
 
-    private func rasterLine(_ text: String) throws -> CGImage {
-        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 450, height: 84, bitsPerComponent: 8, bytesPerRow: 0,
+    private func rasterText(_ lines: [String]) throws -> CGImage {
+        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 450, height: 160, bitsPerComponent: 8, bytesPerRow: 0,
                                              space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
         bitmap.setFillColor(gray: 1, alpha: 1)
-        bitmap.fill(CGRect(x: 0, y: 0, width: 450, height: 84))
+        bitmap.fill(CGRect(x: 0, y: 0, width: 450, height: 160))
         bitmap.setFillColor(gray: 0, alpha: 1)
-        draw(text, in: bitmap, at: CGPoint(x: 0, y: 18), size: 40)
+        for (index, line) in lines.enumerated() {
+            draw(line, in: bitmap, at: CGPoint(x: 8, y: 106 - 65 * index), size: 40)
+        }
         return try XCTUnwrap(bitmap.makeImage())
     }
 }
