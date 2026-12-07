@@ -112,7 +112,7 @@ final class AppModel: ObservableObject {
     }
 
     func show(_ destination: Screen) {
-        guard !exporting else { return }
+        guard !exporting || destination == screen else { return }
         screen = destination
     }
 
@@ -361,6 +361,7 @@ final class AppModel: ObservableObject {
     func startExport(_ request: ExportRequest, to url: URL) {
         guard !exporting, !importing, !choosingExportDestination, let exporter,
               request.matchesDocument(book.id, text: map.text), request.matchesChapters(of: book) else { return }
+        screen = .export
         exporting = true
         playback.stop()
         exportStatus = ExportStatus(fraction: 0, chapter: "Preparado…", remaining: nil, reused: false)

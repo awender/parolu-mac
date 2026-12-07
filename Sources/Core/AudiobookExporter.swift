@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import LAME
+import os
 
 struct ExportRequest: Codable, Hashable {
     enum Encoding: String, Codable, Hashable, CaseIterable {
@@ -55,45 +56,53 @@ actor AudiobookExporter {
         let pause: Int
     }
 
-    private struct Checkpoint: Codable {
+    private struct Checkpoint: Codable, Sendable {
         var chapters: [Int: String] = [:]
         var pending: [String: Pending] = [:]
     }
 
-    private struct Pending: Codable {
+    private struct Pending: Codable, Sendable {
         let name: String
         let hash: String
     }
 
     private enum RenderUpdate: Sendable {
         case unit(Int, Double)
-        case chapter(Int, String)
+        case chapter(Int)
     }
 
-    private struct WorkProgress {
+    struct WorkProgress {
         let total: Double
         let baseline: Double
-        private let start = ProcessInfo.processInfo.systemUptime
+        private let start: TimeInterval
         private var lastUpdate = 0.0
         private var estimate: TimeInterval?
         private var lastWork = 0.0
 
-        init(total: Double, baseline: Double) {
+        init(total: Double, baseline: Double, start: TimeInterval = ProcessInfo.processInfo.systemUptime) {
             self.total = total
             self.baseline = baseline
+            self.start = start
         }
 
-        mutating func status(_ work: Double, chapter: String) -> ExportStatus {
+        mutating func status(_ work: Double, chapter: String, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> ExportStatus {
             lastWork = max(lastWork, work)
-            let elapsed = ProcessInfo.processInfo.systemUptime - start
-            if elapsed >= 3, lastWork > baseline, lastWork < total,
-               estimate == nil || elapsed - lastUpdate >= 2 {
+            let elapsed = now - start
+            if lastWork >= total {
+                estimate = nil
+            } else if elapsed >= 3, lastWork > baseline, estimate == nil || elapsed - lastUpdate >= 2 {
                 let measured = elapsed * (total - lastWork) / (lastWork - baseline)
                 estimate = estimate.map { $0 * 0.8 + measured * 0.2 } ?? measured
                 lastUpdate = elapsed
             }
             return ExportStatus(fraction: min(0.999, lastWork / total), chapter: chapter, remaining: estimate, reused: false)
         }
+    }
+
+    private static func writeCheckpoint(_ checkpoint: Checkpoint, to path: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        try encoder.encode(checkpoint).write(to: path, options: .atomic)
     }
 
     func export(_ request: ExportRequest, to destination: URL, notify: @MainActor @Sendable (ExportStatus) -> Void) async throws -> [URL] {
@@ -131,7 +140,7 @@ actor AudiobookExporter {
         try FileManager.default.createDirectory(at: receipts, withIntermediateDirectories: true)
         var checkpoint = try FileManager.default.fileExists(atPath: checkpointPath.path)
             ? JSONDecoder().decode(Checkpoint.self, from: Data(contentsOf: checkpointPath)) : Checkpoint()
-        func saveCheckpoint() throws { try encoder.encode(checkpoint).write(to: checkpointPath, options: .atomic) }
+        func saveCheckpoint() throws { try Self.writeCheckpoint(checkpoint, to: checkpointPath) }
         func receipt(_ name: String) -> URL {
             receipts.appendingPathComponent(FileDigest.sha256(Data(directory.appendingPathComponent(name).path.utf8)))
         }
@@ -202,6 +211,7 @@ actor AudiobookExporter {
             let groupsPerWorker = engines.indices.map { worker in
                 live.enumerated().filter { $0.offset % engines.count == worker }.map(\.element)
             }
+            let saved = OSAllocatedUnfairLock(initialState: checkpoint)
             let (updates, continuation) = AsyncStream<RenderUpdate>.makeStream()
             try await withThrowingTaskGroup(of: Void.self) { synthesis in
                 synthesis.addTask {
@@ -218,7 +228,12 @@ actor AudiobookExporter {
                                                                               joinedPause: joined ? request.chapterPause : 0, to: path) {
                                         continuation.yield(.unit(index, $0))
                                     }
-                                    continuation.yield(.chapter(index, digest))
+                                    // A cancelled progress consumer cannot lose a completed chapter.
+                                    try saved.withLock { state in
+                                        state.chapters[index] = digest
+                                        try Self.writeCheckpoint(state, to: checkpointPath)
+                                    }
+                                    continuation.yield(.chapter(index))
                                 }
                             }
                         }
@@ -233,10 +248,8 @@ actor AudiobookExporter {
                     case let .unit(chapter, fraction):
                         index = chapter
                         partial[index] = weights[index, default: 1] * fraction
-                    case let .chapter(chapter, digest):
+                    case let .chapter(chapter):
                         index = chapter
-                        checkpoint.chapters[index] = digest
-                        try saveCheckpoint()
                         partial.removeValue(forKey: index)
                         completed += weights[index, default: 1]
                     }
@@ -245,6 +258,7 @@ actor AudiobookExporter {
                 }
                 try await synthesis.waitForAll()
             }
+            checkpoint = saved.withLock { $0 }
         }
 
         for index in missing {

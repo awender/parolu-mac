@@ -149,6 +149,17 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(library.history.map(\.id), [latest.id, first.id])
     }
 
+    func testRemainingTimeUsesOnlyNewWorkAndKeepsFinalizationOpen() throws {
+        var progress = AudiobookExporter.WorkProgress(total: 100, baseline: 40, start: 0)
+        XCTAssertNil(progress.status(40, chapter: "", now: 3).remaining)
+        XCTAssertEqual(progress.status(55, chapter: "", now: 3).remaining, 9)
+        XCTAssertEqual(progress.status(65, chapter: "", now: 4).remaining, 9)
+        XCTAssertEqual(try XCTUnwrap(progress.status(70, chapter: "", now: 5).remaining), 8.2, accuracy: 0.001)
+        let finalizing = progress.status(100, chapter: "", now: 8)
+        XCTAssertLessThan(finalizing.fraction, 1)
+        XCTAssertNil(finalizing.remaining)
+    }
+
     func testLibraryRemovalAndBackupRestore() throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let store = try StateStore(directory: path)

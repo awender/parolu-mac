@@ -164,6 +164,10 @@ final class ReadingAndExportTests: XCTestCase {
         model.repeatReading()
         XCTAssertEqual(model.playback.elapsed, 0)
         XCTAssertEqual(model.playback.status, .paused)
+        model.stopReading()
+        model.repeatReading()
+        XCTAssertEqual(model.playback.elapsed, 0)
+        XCTAssertEqual(model.playback.status, .playing)
 
         var retitled = source
         retitled.chapters[1].title = "Nova titolo"

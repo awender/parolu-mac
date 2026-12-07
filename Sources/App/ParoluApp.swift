@@ -147,7 +147,7 @@ private struct Workspace: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(model.exporting)
+        .disabled(model.exporting && !selected)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .listRowBackground(selected ? Palette.gold.opacity(0.17) : Color.clear)
         .accessibilityIdentifier("screen-\(String(describing: screen))")
