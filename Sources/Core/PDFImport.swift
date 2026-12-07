@@ -120,10 +120,10 @@ enum PDFImport {
                 if let (bottom, top) = split(region, lower: \.box.minY, upper: \.box.maxY, minimumGap: 0,
                                              accepting: { edge, next in
                     if edge >= ocrBounds.maxY {
-                        return spanningBand(narrow, lineHeight: lineHeight) { $0.box.minY >= next }
+                        return spanningBand(narrow, lineHeight: lineHeight, aboveColumns: true) { $0.box.minY >= next }
                     }
                     if next <= ocrBounds.minY {
-                        return spanningBand(narrow, lineHeight: lineHeight) { $0.box.maxY <= edge }
+                        return spanningBand(narrow, lineHeight: lineHeight, aboveColumns: false) { $0.box.maxY <= edge }
                     }
                     return false
                 }) {
@@ -140,17 +140,23 @@ enum PDFImport {
         return readRegion(words, depth: 0)
     }
 
-    private static func spanningBand(_ columns: ([Word], [Word]), lineHeight: CGFloat, inBand: (Word) -> Bool) -> Bool {
+    private static func spanningBand(_ columns: ([Word], [Word]), lineHeight: CGFloat, aboveColumns: Bool,
+                                     inBand: (Word) -> Bool) -> Bool {
         let left = columns.0.filter(inBand)
         let right = columns.1.filter(inBand)
         guard !left.isEmpty, !right.isEmpty,
               let rightColumnStart = columns.1.filter({ !inBand($0) }).map(\.box.minX).min(),
               let leftColumnStart = columns.0.filter({ !inBand($0) }).map(\.box.minX).min(),
               let rightEdge = right.map(\.box.minX).min() else { return false }
-        let crossingLines = lineGroups(left + right).filter { line in
-            line.contains { $0.box.minX < rightEdge } && line.contains { $0.box.minX >= rightEdge }
+        let lines = lineGroups(left + right)
+        let crossing = lines.indices.filter { index in
+            let line = lines[index]
+            return line.contains { $0.box.minX < rightEdge } && line.contains { $0.box.minX >= rightEdge }
         }
-        return !crossingLines.isEmpty && crossingLines.allSatisfy { line in
+        // A one-sided line between the heading and the OCR blocks belongs to the columns.
+        guard aboveColumns ? crossing.last == lines.indices.last : crossing.first == lines.indices.first else { return false }
+        return crossing.allSatisfy { index in
+            let line = lines[index]
             let leftWords = line.filter { $0.box.minX < rightEdge }
             let rightWords = line.filter { $0.box.minX >= rightEdge }
             guard let start = leftWords.map(\.box.minX).min(), let end = leftWords.map(\.box.maxX).max(),

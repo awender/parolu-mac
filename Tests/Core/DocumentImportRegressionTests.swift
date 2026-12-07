@@ -116,6 +116,13 @@ final class DocumentImportRegressionTests: XCTestCase {
         let aligned = [word("Supra maldekstra", x: 40, y: 210), word("Supra dekstra", x: 123, y: 210)]
         XCTAssertEqual(PDFImport.mixedRows(aligned + body, recognized: recognized),
                        ["Supra maldekstra", "Unua", "Dua", "Supra dekstra", "Tria", "Kvara"])
+        let upperHeading = [
+            word("Antaŭparolo", x: 40, y: 250),
+            word("Komuna", x: 40, y: 225, height: 18), word("titolo", x: 123, y: 225, height: 18)
+        ]
+        let earlyRight = word("Komenco dekstre", x: 123, y: 197)
+        XCTAssertEqual(PDFImport.mixedRows(upperHeading + [earlyRight] + body, recognized: recognized),
+                       ["Antaŭparolo", "Komuna titolo", "Unua", "Dua", "Komenco dekstre", "Tria", "Kvara"])
     }
 
     private func archive(_ name: String, part: String, in directory: URL, xml: String) throws -> URL {
