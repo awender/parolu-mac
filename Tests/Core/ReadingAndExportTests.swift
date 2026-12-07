@@ -189,6 +189,11 @@ final class ReadingAndExportTests: XCTestCase {
         XCTAssertNil(model.exportStatus)
         XCTAssertEqual(model.restoredExport?.name, cancelled.name)
         XCTAssertEqual(model.exported?.files, result.files)
+        model.flush()
+        let reopened = AppModel()
+        reopened.start(in: path)
+        XCTAssertEqual(reopened.book.id, source.id)
+        XCTAssertEqual(reopened.restoredExport, cancelled)
         model.activate(other)
         XCTAssertEqual(model.book.id, other.id)
     }
