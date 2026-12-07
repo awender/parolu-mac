@@ -83,7 +83,8 @@ final class DocumentImportRegressionTests: XCTestCase {
         pdf.closePDF()
 
         let document = try XCTUnwrap(PDFDocument(url: url))
-        let native = try XCTUnwrap(document.page(at: 0)?.string)
+        let first = try XCTUnwrap(document.page(at: 0))
+        let native = try XCTUnwrap(first.string)
         XCTAssertTrue(native.contains("Unua linio."), native)
         XCTAssertTrue(native.contains("Sesa linio."), native)
         XCTAssertFalse(native.contains("Dua linio."), native)
@@ -99,6 +100,17 @@ final class DocumentImportRegressionTests: XCTestCase {
             XCTAssertEqual(actual.count, sentences.count, "PDF page \(page + 1): \(actual.joined(separator: " | "))")
             for (index, (read, wanted)) in zip(actual, sentences).enumerated() {
                 XCTAssertEqual(read, wanted, "PDF page \(page + 1), reading unit \(index + 1)")
+            }
+            if page == 0, actual != sentences {
+                let box = first.bounds(for: .cropBox)
+                let reference = try XCTUnwrap(first.pageRef)
+                let words = PDFImport.nativeWords(on: first, in: box)
+                let rasterWords = try PDFImport.OCR().recognize(reference, size: box.size)
+                for (origin, examples) in [("native", words), ("OCR", rasterWords)] {
+                    for word in examples where ["Dokumento", "Unua", "Dua", "Tria", "Kvara", "Kvina", "Sesa"].contains(word.text) {
+                        XCTFail("\(origin) word \(word.text): \(word.box)")
+                    }
+                }
             }
         }
         XCTAssertEqual(ReadingMap(book).sentences.map(\.text), expected.flatMap { $0 })

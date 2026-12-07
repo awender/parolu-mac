@@ -32,15 +32,7 @@ enum PDFImport {
                 if ocr == nil { ocr = try OCR() }
                 let raster = try ocr!.recognize(reference, size: box.size)
                 if nativeText.isEmpty { return rasterParagraphs(raster) }
-                let providerText = page.string ?? ""
-                let words = TextPipeline.regex(#"[^\s]+"#).matches(in: providerText,
-                    range: NSRange(location: 0, length: providerText.utf16.count))
-                let native = words.compactMap { match -> Word? in
-                    guard let selection = page.selection(for: match.range) else { return nil }
-                    let bounds = selection.bounds(for: page)
-                    guard bounds.width > 0, bounds.height > 0 else { return nil }
-                    return Word(text: providerText.slice(match.range), box: bounds.offsetBy(dx: -box.minX, dy: -box.minY))
-                }
+                let native = nativeWords(on: page, in: box)
                 if native.isEmpty { return [nativeText] + rasterParagraphs(raster) }
                 let extra = raster.filter { word in
                     !native.contains { known in
@@ -60,6 +52,23 @@ enum PDFImport {
             }
         }
         return book
+    }
+
+    static func nativeWords(on page: PDFPage, in box: CGRect) -> [Word] {
+        let text = page.string ?? ""
+        let count = page.numberOfCharacters
+        let words = TextPipeline.regex(#"[^\s]+"#).matches(in: text, range: NSRange(location: 0, length: text.utf16.count))
+        return words.compactMap { match in
+            let end = NSMaxRange(match.range)
+            guard end <= count else { return nil }
+            // Use glyph geometry so that selection highlighting does not expand the word's bounds.
+            let bounds = (match.range.location..<end).reduce(CGRect.null) { result, index in
+                let glyph = page.characterBounds(at: index)
+                return glyph.isEmpty ? result : result.union(glyph)
+            }
+            guard !bounds.isEmpty else { return nil }
+            return Word(text: text.slice(match.range), box: bounds.offsetBy(dx: -box.minX, dy: -box.minY))
+        }
     }
 
     private static func rasterParagraphs(_ words: [Word]) -> [String] {
@@ -255,7 +264,7 @@ enum PDFImport {
         return result.pointee.0
     }
 
-    private final class OCR {
+    final class OCR {
         let handle: OpaquePointer
         init() throws {
             guard let data = Bundle.main.url(forResource: "epo", withExtension: "traineddata", subdirectory: "Runtime/tessdata"),
