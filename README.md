@@ -12,6 +12,12 @@ The workflow builds on the stable Xcode supplied by GitHub's `macos-26` image. I
 
 The DMG uses ad hoc signing. The IPA is a candidate for end-user re-signing with their own Apple account. The embedded Vera extension uses Apple's speech-provider API. Compatibility with Personal Team provisioning, VoiceOver selection, and physical-device installation require separate verification.
 
+### Public release distribution
+
+After review, validation, local DIST retrieval and cleanup, run `python Tools/transfer.py publish-dist --push-reviewed --notes <release-notes.md>` as the final release command. It fast-forwards `origin/main` to the verified commit and proceeds to upload automatically. For a retry or when the verified source is already on `origin/main`, omit `--push-reviewed`. Use `--dist <verified-directory>` when publishing from verified staging. Use the existing GitHub CLI login with read access to the development repository and release write access to `awender/parolu-mac-releases`. Confirm embedded asset redistribution rights and include public links to the matching corresponding source and notices in the release notes. Those links must stay accessible independently of development repository visibility.
+
+The command publishes the verified DMG and shared iPhone/iPad IPA to the [public distribution repository](https://github.com/awender/parolu-mac-releases) under the actual bundle version. It verifies both anonymous `releases/latest/download/` links and retains previous versions. The existing verified DIST can be reused after a publication failure.
+
 ## Source and licenses
 
 Parolu! source uses GPL-3.0-or-later. The Esperanto logic, original artwork and shipped fixture expectations were adapted from the Windows Parolu! reference at `df10687593f945f9b2f7fe14ee7daf40c72fda99`. The Vera phonemizer derives from ONNX Player revision `7993acecf3d014dcbf22b6ca6a0b2ff8cadd1727`. The `simple.doc` fixture originates from Apache POI.

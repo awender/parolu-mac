@@ -232,11 +232,15 @@ def retrieve(repository: str, run_id: str, commit: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["capture", "submit-reviewed", "receive", "seal-output", "retrieve"])
+    parser.add_argument("command", choices=["capture", "submit-reviewed", "receive", "seal-output", "retrieve", "publish-dist"])
     parser.add_argument("--repository", default="awender/parolu-mac")
     parser.add_argument("--run-id")
     parser.add_argument("--commit")
     parser.add_argument("--submit-only", action="store_true", help="Leave monitoring and retrieval to the caller.")
+    parser.add_argument("--dist", type=Path, default=ROOT / "DIST", help="Verified output directory for publish-dist.")
+    parser.add_argument("--notes", type=Path, help="Public release notes with corresponding-source and notice links.")
+    parser.add_argument("--push-reviewed", action="store_true",
+                        help="Fast-forward origin/main to the verified source before public distribution.")
     args = parser.parse_args()
     if args.command == "capture":
         print(capture())
@@ -248,6 +252,12 @@ def main() -> None:
         receive()
     elif args.command == "seal-output":
         seal_output()
+    elif args.command == "publish-dist":
+        if not args.notes:
+            parser.error("--notes is required for public distribution")
+        from publish_dist import publish
+
+        publish(args.dist.resolve(), args.notes.resolve(strict=True), push_reviewed=args.push_reviewed)
     elif not args.run_id or not args.commit:
         parser.error("--run-id and --commit are required for retrieval")
     else:
