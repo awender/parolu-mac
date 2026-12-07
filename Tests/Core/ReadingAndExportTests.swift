@@ -180,10 +180,14 @@ final class ReadingAndExportTests: XCTestCase {
         XCTAssertTrue(result.filesExist())
 
         model.activate(source)
-        model.startExport(request, to: path)
+        let cancelled = ExportRequest(book: source, chapters: [0], speech: model.preferences.speech, format: .mp3,
+                                      separate: false, chapterPause: 500, name: "Interrompita provo",
+                                      underscore: false, workers: 1, location: nil)
+        model.startExport(cancelled, to: path)
         model.cancelExport()
         try await waitFor { !model.exporting }
         XCTAssertNil(model.exportStatus)
+        XCTAssertEqual(model.restoredExport?.name, cancelled.name)
         XCTAssertEqual(model.exported?.files, result.files)
         model.activate(other)
         XCTAssertEqual(model.book.id, other.id)

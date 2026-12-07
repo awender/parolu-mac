@@ -370,9 +370,9 @@ final class AppModel: ObservableObject {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
-                try Task.checkCancellation()
                 try store?.write(request, to: "last-export.json")
                 lastExport = request
+                try Task.checkCancellation()
                 let files = try await exporter.export(request, to: url) { [weak self] status in
                     self?.exportStatus = status
                 }
