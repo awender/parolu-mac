@@ -31,7 +31,7 @@ final class ReadingShortcut: ObservableObject {
                 let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
                 DispatchQueue.main.async { handler.receive(pressed: pressed) }
                 return noErr
-            }, UInt32(events.count), events, Unmanaged.passUnretained(self).toOpaque(), &handler)
+            }, events.count, events, Unmanaged.passUnretained(self).toOpaque(), &handler)
         }
         let result = RegisterEventHotKey(UInt32(key), UInt32(controlKey | shiftKey),
                                         EventHotKeyID(signature: 0x50524c55, id: 1), GetApplicationEventTarget(), 0, &hotkey)
