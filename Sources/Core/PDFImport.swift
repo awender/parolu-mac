@@ -147,7 +147,10 @@ enum PDFImport {
               let rightColumnStart = columns.1.filter({ !inBand($0) }).map(\.box.minX).min(),
               let leftColumnStart = columns.0.filter({ !inBand($0) }).map(\.box.minX).min(),
               let rightEdge = right.map(\.box.minX).min() else { return false }
-        return lineGroups(left + right).allSatisfy { line in
+        let crossingLines = lineGroups(left + right).filter { line in
+            line.contains { $0.box.minX < rightEdge } && line.contains { $0.box.minX >= rightEdge }
+        }
+        return !crossingLines.isEmpty && crossingLines.allSatisfy { line in
             let leftWords = line.filter { $0.box.minX < rightEdge }
             let rightWords = line.filter { $0.box.minX >= rightEdge }
             guard let start = leftWords.map(\.box.minX).min(), let end = leftWords.map(\.box.maxX).max(),

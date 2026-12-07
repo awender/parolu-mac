@@ -107,9 +107,12 @@ final class DocumentImportRegressionTests: XCTestCase {
             rightTop, word("Kvara", x: 121, y: 140, block: 2)
         ]
         let body = [nativeTop, nativeBottom, leftBottom, rightTop]
-        let heading = [word("Komuna", x: 40, y: 180, height: 18), word("titolo", x: 123, y: 180, height: 18)]
+        let heading = [
+            word("Antaŭparolo", x: 40, y: 203),
+            word("Komuna", x: 40, y: 180, height: 18), word("titolo", x: 123, y: 180, height: 18)
+        ]
         XCTAssertEqual(PDFImport.mixedRows(heading + body, recognized: recognized),
-                       ["Komuna titolo", "Unua", "Dua", "Tria", "Kvara"])
+                       ["Antaŭparolo", "Komuna titolo", "Unua", "Dua", "Tria", "Kvara"])
         let aligned = [word("Supra maldekstra", x: 40, y: 210), word("Supra dekstra", x: 123, y: 210)]
         XCTAssertEqual(PDFImport.mixedRows(aligned + body, recognized: recognized),
                        ["Supra maldekstra", "Unua", "Dua", "Supra dekstra", "Tria", "Kvara"])
