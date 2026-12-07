@@ -97,22 +97,6 @@ final class DocumentImportRegressionTests: XCTestCase {
         ]
         for (page, (chapter, sentences)) in zip(book.chapters, expected).enumerated() {
             let actual = ReadingMap(Book(chapters: [chapter])).sentences.map(\.text)
-            if page == 0, actual != sentences, let reference = first.pageRef {
-                let box = first.bounds(for: .cropBox)
-                print("XCTAssert PDF geometry: crop \(box), Core Graphics crop \(reference.getBoxRect(.cropBox))")
-                for match in TextPipeline.regex(#"[^\s]+"#).matches(in: native, range: NSRange(location: 0, length: native.utf16.count)) {
-                    if NSMaxRange(match.range) <= first.numberOfCharacters, let selection = first.selection(for: match.range) {
-                        print("XCTAssert PDF selection \(native.slice(match.range)): \(selection.bounds(for: first))")
-                    }
-                }
-                let words = PDFImport.nativeWords(on: first, in: box)
-                let rasterWords = (try? PDFImport.OCR().recognize(reference, size: box.size)) ?? []
-                for (origin, examples) in [("native", words), ("OCR", rasterWords)] {
-                    for word in examples {
-                        print("XCTAssert PDF \(origin) word \(word.text): \(word.box)")
-                    }
-                }
-            }
             XCTAssertEqual(actual.count, sentences.count, "PDF page \(page + 1): \(actual.joined(separator: " | "))")
             for (index, (read, wanted)) in zip(actual, sentences).enumerated() {
                 XCTAssertEqual(read, wanted, "PDF page \(page + 1), reading unit \(index + 1)")

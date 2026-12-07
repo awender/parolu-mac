@@ -22,7 +22,6 @@ enum PDFImport {
             guard let page = pdf.page(at: index) else { continue }
             progress("Legado de paĝo \(index + 1) / \(pdf.pageCount)")
             let paragraphs = try autoreleasepool {
-                let box = page.bounds(for: .cropBox)
                 guard let reference = page.pageRef else { return [] as [String] }
                 let nativeText = page.string?.trimmed ?? ""
                 if !nativeText.isEmpty && !containsRaster(reference) {
@@ -30,9 +29,9 @@ enum PDFImport {
                 }
                 progress("Rekonado de teksto · paĝo \(index + 1) / \(pdf.pageCount)")
                 if ocr == nil { ocr = try OCR() }
-                let raster = try ocr!.recognize(reference, size: box.size)
+                let (raster, pageToLayout) = try ocr!.recognize(reference)
                 if nativeText.isEmpty { return rasterParagraphs(raster) }
-                let native = nativeWords(on: page, in: box)
+                let native = nativeWords(on: page, applying: pageToLayout)
                 if native.isEmpty { return [nativeText] + rasterParagraphs(raster) }
                 let extra = raster.filter { word in
                     !native.contains { known in
@@ -54,20 +53,15 @@ enum PDFImport {
         return book
     }
 
-    static func nativeWords(on page: PDFPage, in box: CGRect) -> [Word] {
+    private static func nativeWords(on page: PDFPage, applying pageToLayout: CGAffineTransform) -> [Word] {
         let text = page.string ?? ""
-        let count = page.numberOfCharacters
         let words = TextPipeline.regex(#"[^\s]+"#).matches(in: text, range: NSRange(location: 0, length: text.utf16.count))
         return words.compactMap { match in
-            let end = NSMaxRange(match.range)
-            guard end <= count else { return nil }
-            // Use glyph geometry so that selection highlighting does not expand the word's bounds.
-            let bounds = (match.range.location..<end).reduce(CGRect.null) { result, index in
-                let glyph = page.characterBounds(at: index)
-                return glyph.isEmpty ? result : result.union(glyph)
-            }
+            guard NSMaxRange(match.range) <= page.numberOfCharacters,
+                  let selection = page.selection(for: match.range) else { return nil }
+            let bounds = selection.bounds(for: page)
             guard !bounds.isEmpty else { return nil }
-            return Word(text: text.slice(match.range), box: bounds.offsetBy(dx: -box.minX, dy: -box.minY))
+            return Word(text: text.slice(match.range), box: bounds.applying(pageToLayout))
         }
     }
 
@@ -264,7 +258,7 @@ enum PDFImport {
         return result.pointee.0
     }
 
-    final class OCR {
+    private final class OCR {
         let handle: OpaquePointer
         init() throws {
             guard let data = Bundle.main.url(forResource: "epo", withExtension: "traineddata", subdirectory: "Runtime/tessdata"),
@@ -278,25 +272,33 @@ enum PDFImport {
         }
         deinit { TessBaseAPIDelete(handle) }
 
-        func recognize(_ page: CGPDFPage, size: CGSize) throws -> [Word] {
+        func recognize(_ page: CGPDFPage) throws -> ([Word], CGAffineTransform) {
+            let crop = page.getBoxRect(.cropBox).intersection(page.getBoxRect(.mediaBox))
+            let size = page.rotationAngle % 180 == 0 ? crop.size : CGSize(width: crop.height, height: crop.width)
             guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { throw ParoluError("La PDF-paĝo ne validas.") }
+            let pageToLayout = page.getDrawingTransform(.cropBox, rect: CGRect(origin: .zero, size: size),
+                                                        rotate: 0, preserveAspectRatio: true)
             let scale = min(3, sqrt(18_000_000 / (size.width * size.height)), 6500 / max(size.width, size.height))
             let width = max(1, Int((size.width * scale).rounded(.up)))
             let height = max(1, Int((size.height * scale).rounded(.up)))
+            let pixelsPerPointX = CGFloat(width) / size.width
+            let pixelsPerPointY = CGFloat(height) / size.height
             guard let image = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                         bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
                   let pixels = image.data else { throw ParoluError("Ne eblas bildigi la PDF-paĝon.") }
             let rect = CGRect(x: 0, y: 0, width: width, height: height)
             image.setFillColor(gray: 1, alpha: 1)
             image.fill(rect)
-            image.concatenate(page.getDrawingTransform(.cropBox, rect: rect, rotate: 0, preserveAspectRatio: false))
+            // Scale the raster explicitly. The PDF transform positions and rotates the page in point space.
+            image.scaleBy(x: pixelsPerPointX, y: pixelsPerPointY)
+            image.concatenate(pageToLayout)
             image.drawPDFPage(page)
             TessBaseAPISetImage(handle, pixels.assumingMemoryBound(to: UInt8.self), Int32(width), Int32(height), 1, Int32(width))
             defer { TessBaseAPIClear(handle) }
             try Task.checkCancellation()
             guard TessBaseAPIRecognize(handle, nil) == 0 else { throw ParoluError("La tekstrekono malsukcesis.") }
             try Task.checkCancellation()
-            guard let iterator = TessBaseAPIGetIterator(handle) else { return [] }
+            guard let iterator = TessBaseAPIGetIterator(handle) else { return ([], pageToLayout) }
             defer { TessResultIteratorDelete(iterator) }
             let level = RIL_WORD
             var lines = [Word]()
@@ -312,11 +314,11 @@ enum PDFImport {
                 guard !text.isEmpty else { continue }
                 var (left, top, right, bottom): (Int32, Int32, Int32, Int32) = (0, 0, 0, 0)
                 guard TessPageIteratorBoundingBox(position, level, &left, &top, &right, &bottom) != 0 else { continue }
-                let rect = CGRect(x: CGFloat(left) / scale, y: CGFloat(Int32(height) - bottom) / scale,
-                                  width: CGFloat(right - left) / scale, height: CGFloat(bottom - top) / scale)
+                let rect = CGRect(x: CGFloat(left) / pixelsPerPointX, y: CGFloat(Int32(height) - bottom) / pixelsPerPointY,
+                                  width: CGFloat(right - left) / pixelsPerPointX, height: CGFloat(bottom - top) / pixelsPerPointY)
                 lines.append(Word(text: text, box: rect, block: block, line: line))
             } while TessResultIteratorNext(iterator, level) != 0
-            return lines
+            return (lines, pageToLayout)
         }
     }
 }
