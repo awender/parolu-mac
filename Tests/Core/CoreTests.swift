@@ -65,6 +65,35 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(state.books.first?.chapters.first?.text, "")
     }
 
+    func testMarkdownImportsReadableTextAndChapterStructure() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".md")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try """
+        # Unua ĉapitro
+
+        Jen **grava _informo_**.
+
+        Legu la [artikolon][fonto].
+
+        [fonto]: https://example.com/artikolo
+
+        Dua ĉapitro
+        ------------
+
+        - Uzu `legilon`.
+        - <em>Jen listo.</em>
+        """.write(to: file, atomically: true, encoding: .utf8)
+
+        let book = try await DocumentImporter.read(file)
+        XCTAssertEqual(book.chapters.map(\.title), ["Unua ĉapitro", "Dua ĉapitro"])
+        XCTAssertEqual(book.chapters.map(\.paragraphs), [
+            ["Unua ĉapitro", "Jen grava informo.", "Legu la artikolon."],
+            ["Dua ĉapitro", "Uzu legilon.", "Jen listo."]
+        ])
+        XCTAssertTrue(TextPipeline.segment(ReadingMap(book).text).contains { $0.text == "Legu la artikolon." })
+    }
+
+    @MainActor
     func testVeraAndWAVExportWithoutPlayback() async throws {
         let engine = try VeraEngine()
         let unit = try await engine.render("Saluton, mi estas Vera.", speech: SpeechSettings(), pauseAfter: 0)
@@ -77,12 +106,17 @@ final class CoreTests: XCTestCase {
         let store = try StateStore(directory: path)
         defer { try? FileManager.default.removeItem(at: path) }
         let exporter = AudiobookExporter(store: store)
-        let book = Book.personal("La fenestro restis malfermita.")
+        let book = Book.personal("La fenestro restis malfermita. Floroj kuŝis sur la tablo. La ĉambro estis varma.")
         for format in ExportRequest.Encoding.allCases {
             let request = ExportRequest(book: book, chapters: [0], speech: SpeechSettings(), format: format,
                                         separate: false, chapterPause: 1000, name: "Provo ĉ", underscore: false, workers: 1, location: nil)
-            let first = try await exporter.export(request, to: path) { _ in }
+            var fractions = [Double]()
+            let first = try await exporter.export(request, to: path) { fractions.append($0.fraction) }
             XCTAssertEqual(first.count, 1)
+            XCTAssertGreaterThanOrEqual(fractions.filter { 0 < $0 && $0 < 0.8 }.count, 2)
+            XCTAssertEqual(fractions, fractions.sorted())
+            XCTAssertEqual(fractions.filter { $0 >= 1 }, [1])
+            XCTAssertEqual(fractions.last, 1)
             let audio = try AVAudioFile(forReading: XCTUnwrap(first.first))
             XCTAssertGreaterThan(audio.length, 1000)
             let reused = try await exporter.export(request, to: path) { _ in }
@@ -95,6 +129,24 @@ final class CoreTests: XCTestCase {
                 XCTAssertEqual(try String(contentsOf: first[0], encoding: .utf8), "unrelated file")
             }
         }
+    }
+
+    func testLibraryCollectionsSearchAndLastReadOrder() {
+        var first = Book.personal("Mia unua libro")
+        first.lastRead = Date(timeIntervalSince1970: 10)
+        var classic = Book.personal("Klasika verko")
+        classic.classicID = "klasika"
+        classic.author = "Libor"
+        classic.lastRead = Date(timeIntervalSince1970: 20)
+        var latest = Book.personal("Mia nova libro")
+        latest.lastRead = Date(timeIntervalSince1970: 30)
+        var library = LibraryState(books: [first, latest, classic])
+        library.hiddenHistory.insert(classic.id)
+
+        XCTAssertEqual(library.books(in: .all, matching: "").map(\.id), [latest.id, classic.id, first.id])
+        XCTAssertEqual(library.books(in: .classics, matching: " libor ").map(\.id), [classic.id])
+        XCTAssertEqual(library.books(in: .personal, matching: "libro").map(\.id), [latest.id, first.id])
+        XCTAssertEqual(library.history.map(\.id), [latest.id, first.id])
     }
 
     func testLibraryRemovalAndBackupRestore() throws {

@@ -14,6 +14,7 @@ final class WorkspaceTests: XCTestCase {
         let passage = NSPredicate(format: "value CONTAINS %@", "Mia fratino metis freŝajn florojn")
         let reader = app.textViews.matching(passage).firstMatch
         XCTAssertTrue(reader.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(app.buttons["Ripeti frazon"].firstMatch.exists, app.debugDescription)
         capture("01-legilo", app)
 
         open("classics", title: "Klasikaj verkoj", in: app)
@@ -31,6 +32,11 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(contains("Ĉapitroj", element: sectionTitle), sectionTitle.debugDescription)
         XCTAssertTrue(app.buttons["Elekti ĉiujn"].firstMatch.exists, app.debugDescription)
         capture("03-sonlibroj", app)
+
+        open("library", title: "Biblioteko", in: app)
+        let collection = app.descendants(matching: .any).matching(identifier: "library-collection").firstMatch
+        XCTAssertTrue(collection.waitForExistence(timeout: 12), app.debugDescription)
+        capture("04-biblioteko", app)
     }
 
     @MainActor

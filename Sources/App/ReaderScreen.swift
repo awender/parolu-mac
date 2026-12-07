@@ -97,7 +97,7 @@ struct ReaderScreen: View {
                     Button("Enhavtabelo") { showContents = true }.disabled(model.book.chapters.isEmpty)
                     if model.book.pdfPageCount != nil { Button("Iri al paĝo…") { showPage = true } }
                     Button("Aldoni legosignon", action: model.bookmark).disabled(!model.book.canRemember)
-                    Button("Krei sonlibron") { model.screen = .export }.disabled(!model.book.canRemember)
+                    Button("Krei sonlibron") { model.show(.export) }.disabled(!model.book.canRemember)
                     if playback.fileTitle != nil { Button("Reveni al la teksto") { playback.documentMode() } }
                 }
             }
@@ -153,30 +153,62 @@ struct ReaderScreen: View {
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
-            HStack(spacing: 7) {
-                icon("back", "", playback.fileTitle == nil ? "Previous reading position" : "Seek backward") { model.jump(-1) }
-                let active = playback.status == .playing || playback.status == .preparing
-                IconAction(icon: active ? "pause" : "play", title: active ? "Paŭzi" : "Ludi",
-                           english: active ? "Pause playback" : playback.status == .paused ? "Resume playback" : "Start playback",
-                           showHelp: model.preferences.showTooltips, emphasized: true, action: model.play)
-                    .disabled(playback.fileTitle == nil && mapEmpty)
-                icon("stop", "", "Stop playback", playback.stop)
-                icon("forward", "", playback.fileTitle == nil ? "Next reading position" : "Seek forward") { model.jump(1) }
-                Spacer(minLength: 0)
-                if playback.fileTitle == nil {
-                    Picker("Paŝo", selection: $model.preferences.step) {
-                        ForEach(ReadingStep.allCases) { Text($0.label).tag($0) }
-                    }.labelsHidden().fixedSize()
-                } else {
-                    Picker("Paŝo", selection: $playback.fileStep) {
-                        ForEach([15, 30, 60], id: \.self) { Text("\($0) s").tag($0) }
-                    }.labelsHidden()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 7) {
+                    playbackButtons
+                    repeatButton
+                    Spacer(minLength: 0)
+                    stepPicker
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 7) {
+                        playbackButtons
+                        Spacer(minLength: 0)
+                        stepPicker
+                    }
+                    repeatButton
                 }
             }
         }
         .padding(10)
         .background(Palette.card, in: RoundedRectangle(cornerRadius: 13))
         .padding(.horizontal)
+    }
+
+    private var playbackButtons: some View {
+        HStack(spacing: 7) {
+            icon("back", "", playback.fileTitle == nil ? "Previous reading position" : "Seek backward") { model.jump(-1) }
+            let active = playback.status == .playing || playback.status == .preparing
+            IconAction(icon: active ? "pause" : "play", title: active ? "Paŭzi" : "Ludi",
+                       english: active ? "Pause playback" : playback.status == .paused ? "Resume playback" : "Start playback",
+                       showHelp: model.preferences.showTooltips, emphasized: true, action: model.play)
+                .disabled(playback.fileTitle == nil && mapEmpty)
+            icon("stop", "", "Stop playback", model.stopReading)
+            icon("forward", "", playback.fileTitle == nil ? "Next reading position" : "Seek forward") { model.jump(1) }
+        }
+    }
+
+    private var repeatButton: some View {
+        Button(action: model.repeatReading) {
+            Text(playback.fileTitle == nil ? "Ripeti frazon" : "Al la komenco de la sondosiero")
+                #if os(iOS)
+                .frame(minHeight: 44)
+                #endif
+        }
+        .disabled(playback.fileTitle == nil && model.map.sentences.isEmpty)
+    }
+
+    @ViewBuilder
+    private var stepPicker: some View {
+        if playback.fileTitle == nil {
+            Picker("Paŝo", selection: $model.preferences.step) {
+                ForEach(ReadingStep.allCases) { Text($0.label).tag($0) }
+            }.labelsHidden().fixedSize()
+        } else {
+            Picker("Paŝo", selection: $playback.fileStep) {
+                ForEach([15, 30, 60], id: \.self) { Text("\($0) s").tag($0) }
+            }.labelsHidden().fixedSize()
+        }
     }
 
     private var readingProgress: Double {

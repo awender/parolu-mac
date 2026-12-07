@@ -12,7 +12,6 @@ struct ExportScreen: View {
     @State private var pause = 1000
     @State private var destination: URL?
     @State private var bookmark: Data?
-    @State private var choosing = false
 
     var body: some View {
         if model.book.chapters.isEmpty || !model.book.canRemember {
@@ -35,26 +34,29 @@ struct ExportScreen: View {
                         ProgressView(value: status.fraction) {
                             Text(status.reused ? "\(status.chapter) · Reuzita" : status.chapter)
                         } currentValueLabel: {
-                            if let remaining = status.remaining { Text("Restas ĉirkaŭ \(max(0, Int(remaining.rounded()))) s") }
-                            else { Text(status.fraction.formatted(.percent.precision(.fractionLength(0)))) }
+                            let percent = Int((status.fraction * 100).rounded(.down))
+                            if let remaining = status.remaining, model.exporting {
+                                Text("\(percent) % · Restas ĉirkaŭ \(Int(remaining.rounded())) s")
+                            } else {
+                                Text("\(percent) %")
+                            }
                         }
                     }
-                    if !model.exported.isEmpty {
-                        Button("Ludi la kreitajn sondosierojn") { model.playback.openAudio(model.exported); model.screen = .reader }
-                        ForEach(model.exported, id: \.self) { file in
-                            ShareLink(item: file) { Text(file.lastPathComponent).lineLimit(1) }
-                        }
+                    if let result = model.exported {
+                        Button("Ludi la kreitajn sondosierojn", action: model.playExported)
+                        ExportFileLinks(result: result).id(result.files)
                     }
                     if model.exporting {
                         Button("Nuligi generadon", role: .cancel, action: model.cancelExport)
                     } else {
                         IconAction(icon: "export", title: "Generi sonlibron", english: "Generate audiobook",
                                    showHelp: model.preferences.showTooltips, emphasized: true, alwaysShowsTitle: true, action: generate)
-                            .disabled(selected.isEmpty)
+                            .disabled(selected.isEmpty || model.importing)
                     }
                 }.frame(maxWidth: 850).padding(16)
             }
-            .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { result in
+            .fileImporter(isPresented: $model.choosingExportDestination, allowedContentTypes: [.folder]) { result in
+                model.choosingExportDestination = false
                 do {
                     let url = try result.get()
                     let scoped = url.startAccessingSecurityScopedResource()
@@ -121,7 +123,9 @@ struct ExportScreen: View {
                     Stepper("Ĉapitra paŭzo · \(pause) ms", value: $pause, in: 0...5000, step: 250)
                 }
                 Stepper("Paralelaj taskoj · \(model.preferences.parallelJobs)", value: $model.preferences.parallelJobs, in: 1...Preferences.maximumJobs)
-                Button(destination.map { "Dosierujo · \($0.lastPathComponent)" } ?? "Elekti eligan dosierujon…") { choosing = true }
+                Button(destination.map { "Dosierujo · \($0.lastPathComponent)" } ?? "Elekti eligan dosierujon…") {
+                    model.choosingExportDestination = true
+                }
             }
             .padding(.vertical, 6)
         }.disabled(model.exporting)
@@ -137,10 +141,13 @@ struct ExportScreen: View {
         ordered = Array(model.book.chapters.indices)
         selected = Set(ordered)
         name = model.book.title
-        guard let previous = model.lastExport, previous.book.id == model.book.id else { return }
-        let prior = previous.chapters.filter { ordered.contains($0) }
-        ordered = prior + ordered.filter { !prior.contains($0) }
-        selected = Set(prior)
+        guard let previous = model.restoredExport else { return }
+        if previous.matchesChapters(of: model.book) {
+            var prior = Set<Int>()
+            let restored = previous.chapters.filter { ordered.contains($0) && prior.insert($0).inserted }
+            ordered = restored + ordered.filter { !prior.contains($0) }
+            selected = prior
+        }
         encoding = previous.format
         separate = previous.separate
         name = previous.name
@@ -159,10 +166,30 @@ struct ExportScreen: View {
     }
 
     private func generate() {
-        guard let destination else { choosing = true; return }
+        guard let destination else { model.choosingExportDestination = true; return }
         let request = ExportRequest(book: model.book, chapters: ordered.filter { selected.contains($0) },
                                     speech: model.preferences.speech, format: encoding, separate: separate, chapterPause: pause,
                                     name: name, underscore: underscore, workers: model.preferences.parallelJobs, location: bookmark)
         model.startExport(request, to: destination)
+    }
+}
+
+private struct ExportFileLinks: View {
+    let result: AppModel.ExportResult
+    @State private var scoped = false
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            ForEach(result.files, id: \.self) { file in
+                ShareLink(item: file) { Text(file.lastPathComponent).lineLimit(1) }
+            }
+        }
+        .onAppear { if !scoped { scoped = result.directory.startAccessingSecurityScopedResource() } }
+        .onDisappear {
+            if scoped {
+                result.directory.stopAccessingSecurityScopedResource()
+                scoped = false
+            }
+        }
     }
 }

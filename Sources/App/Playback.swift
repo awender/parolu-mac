@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
     enum Status { case stopped, preparing, playing, paused }
+    typealias Render = @MainActor (String, SpeechSettings, Int) async throws -> [Int16]
     @Published private(set) var status = Status.stopped
     @Published private(set) var range: NSRange?
     @Published private(set) var waveform = [Double]()
@@ -11,10 +12,13 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published private(set) var elapsed = 0.0
     @Published private(set) var duration = 0.0
     @Published var fileStep = 15
-    var onPosition: ((Int) -> Void)?
+    var onUnit: ((NSRange) -> Void)?
     var onError: ((Error) -> Void)?
+    private(set) var isPreview = false
 
     private var engine: VeraEngine?
+    private let renderOverride: Render?
+    private let muted: Bool
     private var task: Task<Void, Never>?
     private var timer: Timer?
     private var player: AVAudioPlayer?
@@ -23,24 +27,28 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var files = [URL]()
     private var fileIndex = 0
     private var fileAccess: URL?
+    private var fileDirectory: URL?
     private var meterFile: AVAudioFile?
     private var finishedPlaylist = false
-    private var silent = ProcessInfo.processInfo.arguments.contains("--parolu-ui-test")
+    private let silent = ProcessInfo.processInfo.arguments.contains("--parolu-ui-test")
     private var shouldPause = false
 
+    init(render: Render? = nil, muted: Bool = false) {
+        renderOverride = render
+        self.muted = muted
+        super.init()
+    }
+
     func read(_ text: String, from start: Int, to end: Int? = nil, speech: SpeechSettings, reportPosition: Bool = true) {
-        stop()
-        files = []
-        fileTitle = nil
+        documentMode()
         let units = TextPipeline.segment(text, from: start, to: end)
         guard !units.isEmpty else { return }
         let revision = revision
+        isPreview = !reportPosition
         status = .preparing
         task = Task {
             do {
-                let engine = try self.engine ?? VeraEngine()
-                self.engine = engine
-                var next = Task { try await engine.render(units[0].text, speech: speech, pauseAfter: pause(0, units, speech)) }
+                var next = Task { try await synthesize(units[0], speech, pause: pause(0, units, speech)) }
                 defer { next.cancel() }
                 for (index, unit) in units.enumerated() {
                     let pending = next
@@ -49,9 +57,9 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
                     guard self.revision == revision else { return }
                     if index + 1 < units.count {
                         let newIndex = index + 1
-                        next = Task { try await engine.render(units[newIndex].text, speech: speech, pauseAfter: pause(newIndex, units, speech)) }
+                        next = Task { try await synthesize(units[newIndex], speech, pause: pause(newIndex, units, speech)) }
                     }
-                    if reportPosition { range = unit.range; onPosition?(unit.range.location) }
+                    if reportPosition { range = unit.range; onUnit?(unit.range) }
                     waveform = []
                     try activateAudioSession()
                     if silent {
@@ -61,8 +69,9 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
                     let data = Self.wave(samples)
                     let player = try AVAudioPlayer(data: data)
                     player.delegate = self
+                    if muted { player.volume = 0 }
                     self.player = player
-                    startMeter { Spectrum.at($0, samples: samples) }
+                    startMeter(for: player) { Spectrum.at($0, samples: samples) }
                     if !(await withCheckedContinuation { wait in
                         completion = wait
                         if shouldPause {
@@ -82,6 +91,13 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 if self.revision == revision { stop(); onError?(error) }
             }
         }
+    }
+
+    private func synthesize(_ unit: TextUnit, _ speech: SpeechSettings, pause: Int) async throws -> [Int16] {
+        if let renderOverride { return try await renderOverride(unit.text, speech, pause) }
+        let engine = try self.engine ?? VeraEngine()
+        self.engine = engine
+        return try await engine.render(unit.text, speech: speech, pauseAfter: pause)
     }
 
     private func pause(_ index: Int, _ units: [TextUnit], _ speech: SpeechSettings) -> Int {
@@ -110,6 +126,7 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
         stopPlayer()
         status = .stopped
         shouldPause = false
+        isPreview = false
         range = nil
         if fileTitle == nil { waveform = [] }
     }
@@ -117,15 +134,22 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
     func documentMode() {
         stop()
         files = []
+        fileDirectory = nil
         fileTitle = nil
         waveform = []
     }
 
-    func openAudio(_ urls: [URL]) {
+    func openAudio(_ urls: [URL], accessing directory: URL? = nil) {
         guard !urls.isEmpty else { return }
         stop()
         files = urls
+        fileDirectory = directory
         playFile(at: 0)
+    }
+
+    func repeatFile() {
+        guard fileTitle != nil else { return }
+        playFile(at: fileIndex, paused: status == .paused)
     }
 
     func seek(_ newTime: Double) {
@@ -158,8 +182,9 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private func fileDuration(at index: Int) throws -> Double {
         if index == fileIndex, duration > 0 { return duration }
         let url = files[index]
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let scope = fileDirectory ?? url
+        let scoped = scope.startAccessingSecurityScopedResource()
+        defer { if scoped { scope.stopAccessingSecurityScopedResource() } }
         return try AVAudioPlayer(contentsOf: url).duration
     }
 
@@ -167,12 +192,13 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
         guard files.indices.contains(index) else { stop(); return }
         stopPlayer()
         let url = files[index]
-        if url.startAccessingSecurityScopedResource() { fileAccess = url }
+        let scope = fileDirectory ?? url
+        if scope.startAccessingSecurityScopedResource() { fileAccess = scope }
         do {
             try activateAudioSession()
             let audio = try AVAudioPlayer(contentsOf: url)
             audio.delegate = self
-            audio.volume = silent ? 0 : 1
+            audio.volume = silent || muted ? 0 : 1
             fileIndex = index
             finishedPlaylist = false
             fileTitle = url.deletingPathExtension().lastPathComponent
@@ -184,7 +210,7 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
             meterFile = try AVAudioFile(forReading: url)
             if !silent && !paused && !audio.play() { throw ParoluError("Ne eblas ludi la sondosieron.") }
             status = silent || paused ? .paused : .playing
-            startMeter { [weak self] seconds in
+            startMeter(for: audio) { [weak self] seconds in
                 guard let self, let source = self.meterFile else { return [] }
                 return (try? Spectrum.at(seconds, file: source)) ?? []
             }
@@ -194,13 +220,13 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
         }
     }
 
-    private func startMeter(_ read: @escaping @MainActor (Double) -> [Double]) {
+    private func startMeter(for audio: AVAudioPlayer, _ read: @escaping @MainActor (Double) -> [Double]) {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 0.065, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 0.065, repeats: true) { [weak self, weak audio] _ in
             Task { @MainActor in
-                guard let self, let player = self.player, self.status == .playing else { return }
-                if self.fileTitle != nil { self.elapsed = player.currentTime }
-                self.waveform = read(player.currentTime)
+                guard let self, let audio, self.player === audio, self.status == .playing else { return }
+                if self.fileTitle != nil { self.elapsed = audio.currentTime }
+                self.waveform = read(audio.currentTime)
             }
         }
     }
@@ -231,6 +257,8 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
             guard player === audio else { return }
             if let completion {
                 self.completion = nil
+                stopPlayer()
+                if !shouldPause { status = .preparing }
                 completion.resume(returning: flag)
             } else if fileTitle != nil && fileIndex + 1 < files.count && flag {
                 playFile(at: fileIndex + 1)

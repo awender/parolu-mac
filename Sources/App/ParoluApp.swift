@@ -45,17 +45,17 @@ private struct ParoluCommands: Commands {
     @ObservedObject var model: AppModel
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("Nova teksto") { model.activate(.personal()) }.keyboardShortcut("n")
+            Button("Nova teksto") { model.activate(.personal()) }.keyboardShortcut("n").disabled(model.exporting)
             Button("Malfermi dokumenton…") {
                 NotificationCenter.default.post(name: .openDocument, object: nil)
-            }.keyboardShortcut("o")
+            }.keyboardShortcut("o").disabled(model.exporting)
         }
         CommandMenu("Legado") {
-            Button("Ludi aŭ paŭzi") { model.play() }.keyboardShortcut(.space, modifiers: .command)
-            Button("Aldoni legosignon") { model.bookmark() }.keyboardShortcut("d")
+            Button("Ludi aŭ paŭzi") { model.play() }.keyboardShortcut(.space, modifiers: .command).disabled(model.exporting)
+            Button("Aldoni legosignon") { model.bookmark() }.keyboardShortcut("d").disabled(model.exporting)
             Button("Trovi en dokumento") {
                 NotificationCenter.default.post(name: .findDocument, object: nil)
-            }.keyboardShortcut("f")
+            }.keyboardShortcut("f").disabled(model.exporting)
         }
     }
 }
@@ -98,7 +98,8 @@ private struct Workspace: View {
             .overlay(alignment: .bottom) { importProgress }
             .onReceive(NotificationCenter.default.publisher(for: .openDocument)) { _ in open(.document) }
             .onReceive(NotificationCenter.default.publisher(for: .findDocument)) { _ in
-                model.screen = .reader
+                guard !model.exporting else { return }
+                model.show(.reader)
                 showSearch = true
             }
     }
@@ -132,7 +133,7 @@ private struct Workspace: View {
     private func sidebarRow(_ screen: AppModel.Screen) -> some View {
         let selected = model.screen == screen
         return Button {
-            model.screen = screen
+            model.show(screen)
             compactColumn = .detail
         } label: {
             HStack(spacing: 12) {
@@ -146,6 +147,7 @@ private struct Workspace: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(model.exporting)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .listRowBackground(selected ? Palette.gold.opacity(0.17) : Color.clear)
         .accessibilityIdentifier("screen-\(String(describing: screen))")
@@ -163,8 +165,8 @@ private struct Workspace: View {
             if sizeClass == .compact {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu("Menuo") {
-                        ForEach(AppModel.Screen.allCases) { screen in Button(screen.rawValue) { model.screen = screen } }
-                    }.accessibilityIdentifier("screen-menu")
+                        ForEach(AppModel.Screen.allCases) { screen in Button(screen.rawValue) { model.show(screen) } }
+                    }.disabled(model.exporting).accessibilityIdentifier("screen-menu")
                 }
             }
         }
@@ -177,10 +179,12 @@ private struct Workspace: View {
         case .reader:
             ReaderScreen(model: model, playback: model.playback, showSearch: $showSearch,
                          open: { open(.document) }, audio: { open(.audio) })
+                .disabled(model.exporting)
         case .library, .classics, .history, .bookmarks:
             LibraryScreen(model: model, screen: model.screen, open: { open(.document) })
-        case .export: ExportScreen(model: model).id(model.book.id)
-        case .settings: PreferencesScreen(model: model)
+                .disabled(model.exporting)
+        case .export: ExportScreen(model: model).id(model.exportFormID)
+        case .settings: PreferencesScreen(model: model).disabled(model.exporting)
         case .help: InformationScreen(about: false)
         case .about: InformationScreen(about: true)
         }
@@ -198,11 +202,11 @@ private struct Workspace: View {
     }
 
     private func imported(_ result: Result<[URL], Error>) {
+        guard !model.exporting else { return }
         do {
             let urls = try result.get()
             if picker == .audio {
-                model.playback.openAudio(urls)
-                model.screen = .reader
+                model.openAudio(urls)
             } else {
                 model.openDocuments(urls)
             }
@@ -210,6 +214,7 @@ private struct Workspace: View {
     }
 
     private func open(_ kind: PickerKind) {
+        guard !model.exporting else { return }
         picker = kind
         importing = true
     }

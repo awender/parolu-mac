@@ -1,7 +1,9 @@
 import CryptoKit
+import Darwin
 import Foundation
 import SwiftSoup
 import ZIPFoundation
+import cmark_gfm
 #if os(macOS)
 import AppKit
 #else
@@ -52,31 +54,13 @@ enum DocumentImporter {
                 let parsed = try html(decode(data), title: title)
                 book = parsed.book
             case "md", "markdown":
-                let lines = decode(data).lineNormalized.components(separatedBy: "\n")
-                var blocks = [(String, Int)]()
-                var paragraph = [String]()
-                var fence: Character?
-                func flush() {
-                    if !paragraph.isEmpty { blocks.append((paragraph.joined(separator: " "), 0)); paragraph.removeAll() }
+                let markdown = decode(data)
+                // Preserve inline HTML for the text-only importer, which never renders or follows links.
+                guard let markup = cmark_markdown_to_html(markdown, markdown.utf8.count, CMARK_OPT_UNSAFE) else {
+                    throw ParoluError("Ne eblas legi la Markdown-dokumenton.")
                 }
-                for line in lines {
-                    let raw = line.trimmed
-                    if raw.hasPrefix("~~~") || raw.hasPrefix(String(repeating: UnicodeScalar(96)!.description, count: 3)) {
-                        flush()
-                        if fence == raw.first { fence = nil } else if fence == nil { fence = raw.first }
-                    } else if raw.isEmpty {
-                        flush()
-                    } else if fence == nil, let match = raw.range(of: #"^#{1,6}\s+"#, options: .regularExpression) {
-                        flush()
-                        let level = raw[match].prefix { $0 == "#" }.count
-                        blocks.append((String(raw[match.upperBound...]), level))
-                    } else if fence == nil, !paragraph.isEmpty, raw.range(of: #"^(?:=+|-+)$"#, options: .regularExpression) != nil {
-                        blocks.append((paragraph.joined(separator: " "), raw.first == "=" ? 1 : 2))
-                        paragraph.removeAll()
-                    } else { paragraph.append(raw) }
-                }
-                flush()
-                book = makeBook(title: title, blocks: blocks)
+                defer { free(markup) }
+                book = try html(String(cString: markup), title: title).book
             default:
                 book = Book(title: title, chapters: [Chapter(title: title, paragraphs: decode(data).lineNormalized.components(separatedBy: "\n\n"))])
             }

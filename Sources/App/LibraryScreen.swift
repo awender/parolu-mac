@@ -10,13 +10,14 @@ struct LibraryScreen: View {
     let screen: AppModel.Screen
     let open: () -> Void
     @State private var query = ""
+    @State private var collection = LibraryState.BookCollection.all
     @State private var editing: Book?
     @State private var pendingRemoval: Book?
     @State private var name = ""
 
     private var books: [Book] {
-        let input = screen == .history ? model.library.history : model.library.books.filter { $0.classicID == nil }
-        return input.filter { matches($0.title, $0.author) }
+        if screen == .history { return model.library.history.filter { matches($0.title, $0.author) } }
+        return model.library.books(in: collection, matching: query)
     }
 
     var body: some View {
@@ -24,6 +25,11 @@ struct LibraryScreen: View {
             HStack {
                 TextField("Serĉi laŭ titolo aŭ aŭtoro", text: $query).textFieldStyle(.roundedBorder)
                 if screen == .library { Button("Importi…", action: open) }
+            }
+            if screen == .library {
+                Picker("Kolekto", selection: $collection) {
+                    ForEach(LibraryState.BookCollection.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.menu).accessibilityIdentifier("library-collection")
             }
             if screen == .classics {
                 ScrollView {

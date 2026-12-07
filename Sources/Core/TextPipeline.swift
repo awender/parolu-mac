@@ -111,7 +111,7 @@ struct ReadingMap {
     let pages: [Int: Int]
 
     init(_ book: Book) {
-        let text = book.chapters.map(\.text).joined(separator: "\n\n")
+        let text = book.readingText
         let sentences = TextPipeline.segment(text, maximum: Int.max).filter {
             TextPipeline.hasSpokenContent(VeraText.normalize($0.text, convertX: false))
         }

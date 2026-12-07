@@ -16,9 +16,19 @@ struct ExportRequest: Codable, Hashable {
     let underscore: Bool
     let workers: Int
     let location: Data?
+
+    func matchesDocument(_ id: String, text: String) -> Bool {
+        book.id == id && book.readingText.utf8.elementsEqual(text.utf8)
+    }
+
+    func matchesChapters(of current: Book) -> Bool {
+        book.chapters.count == current.chapters.count && zip(book.chapters, current.chapters).allSatisfy {
+            $0.0.title.utf8.elementsEqual($0.1.title.utf8) && $0.0.text.utf8.elementsEqual($0.1.text.utf8)
+        }
+    }
 }
 
-struct ExportStatus {
+struct ExportStatus: Sendable {
     let fraction: Double
     let chapter: String
     let remaining: TimeInterval?
@@ -55,7 +65,38 @@ actor AudiobookExporter {
         let hash: String
     }
 
-    func export(_ request: ExportRequest, to destination: URL, notify: @escaping @Sendable (ExportStatus) -> Void) async throws -> [URL] {
+    private enum RenderUpdate: Sendable {
+        case unit(Int, Double)
+        case chapter(Int, String)
+    }
+
+    private struct WorkProgress {
+        let total: Double
+        let baseline: Double
+        private let start = ProcessInfo.processInfo.systemUptime
+        private var lastUpdate = 0.0
+        private var estimate: TimeInterval?
+        private var lastWork = 0.0
+
+        init(total: Double, baseline: Double) {
+            self.total = total
+            self.baseline = baseline
+        }
+
+        mutating func status(_ work: Double, chapter: String) -> ExportStatus {
+            lastWork = max(lastWork, work)
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            if elapsed >= 3, lastWork > baseline, lastWork < total,
+               estimate == nil || elapsed - lastUpdate >= 2 {
+                let measured = elapsed * (total - lastWork) / (lastWork - baseline)
+                estimate = estimate.map { $0 * 0.8 + measured * 0.2 } ?? measured
+                lastUpdate = elapsed
+            }
+            return ExportStatus(fraction: min(0.999, lastWork / total), chapter: chapter, remaining: estimate, reused: false)
+        }
+    }
+
+    func export(_ request: ExportRequest, to destination: URL, notify: @MainActor @Sendable (ExportStatus) -> Void) async throws -> [URL] {
         guard !running else { throw ParoluError("Eksporto jam funkcias.") }
         guard !request.chapters.isEmpty, Set(request.chapters).count == request.chapters.count,
               request.chapters.allSatisfy(request.book.chapters.indices.contains),
@@ -128,21 +169,31 @@ actor AudiobookExporter {
             } else { missing.append(index) }
         }
 
-        let needed = missing.flatMap { groups[$0] }
-        let weights = Dictionary(uniqueKeysWithValues: needed.map { ($0, max(1, request.book.chapters[$0].text.utf16.count)) })
-        let total = max(1, weights.values.reduce(0, +))
-        let start = Date()
-        var completed = 0
+        let weights = Dictionary(uniqueKeysWithValues: request.chapters.map { ($0, Double(max(1, request.book.chapters[$0].text.utf16.count))) })
+        let synthesisWeight = weights.values.reduce(0, +)
+        let outputWeight = max(Double(groups.count), synthesisWeight * (request.format == .mp3 ? 0.15 : 0.04))
+        let groupWeights = groups.map { indices in
+            indices.reduce(0) { $0 + weights[$1, default: 1] } * outputWeight / synthesisWeight
+        }
+        let total = synthesisWeight + outputWeight
+        let missingGroups = Set(missing)
+        var completed = groups.indices.filter { !missingGroups.contains($0) }.reduce(0.0) { work, group in
+            work + groups[group].reduce(groupWeights[group]) { $0 + weights[$1, default: 1] }
+        }
+        if completed > 0, !missing.isEmpty {
+            await notify(ExportStatus(fraction: min(0.999, completed / total), chapter: request.book.title, remaining: nil, reused: true))
+        }
         var live = [Int]()
-        for index in needed {
+        for index in missing.flatMap({ groups[$0] }) {
+            try Task.checkCancellation()
             let path = work.appendingPathComponent("\(index).pcm")
             if let expected = checkpoint.chapters[index], FileManager.default.fileExists(atPath: path.path),
                try FileDigest.sha256(path) == expected {
                 completed += weights[index, default: 1]
-                notify(ExportStatus(fraction: 0.9 * Double(completed) / Double(total), chapter: request.book.chapters[index].title, remaining: nil, reused: true))
+                await notify(ExportStatus(fraction: min(0.999, completed / total), chapter: request.book.chapters[index].title, remaining: nil, reused: true))
             } else { live.append(index) }
         }
-        let initialWork = completed
+        var progress = WorkProgress(total: total, baseline: completed)
         let workers = min(Preferences.maximumJobs, max(1, request.workers))
         if !live.isEmpty {
             let engines = try (0..<min(workers, live.count)).map { _ in
@@ -151,43 +202,52 @@ actor AudiobookExporter {
             let groupsPerWorker = engines.indices.map { worker in
                 live.enumerated().filter { $0.offset % engines.count == worker }.map(\.element)
             }
-            let progress = AsyncThrowingStream<(Int, String), Error> { continuation in
-                let synthesis = Task {
-                    do {
-                        try await withThrowingTaskGroup(of: Void.self) { tasks in
-                            for worker in engines.indices {
-                                tasks.addTask {
-                                    for index in groupsPerWorker[worker] {
-                                        try Task.checkCancellation()
-                                        let chapter = request.book.chapters[index]
-                                        let path = work.appendingPathComponent("\(index).pcm")
-                                        let joined = !request.separate && index != request.chapters.last
-                                        let digest = try await Self.renderChapter(chapter, using: engines[worker], settings: request.speech,
-                                                                                  joinedPause: joined ? request.chapterPause : 0, to: path)
-                                        continuation.yield((index, digest))
+            let (updates, continuation) = AsyncStream<RenderUpdate>.makeStream()
+            try await withThrowingTaskGroup(of: Void.self) { synthesis in
+                synthesis.addTask {
+                    defer { continuation.finish() }
+                    try await withThrowingTaskGroup(of: Void.self) { tasks in
+                        for worker in engines.indices {
+                            tasks.addTask {
+                                for index in groupsPerWorker[worker] {
+                                    try Task.checkCancellation()
+                                    let chapter = request.book.chapters[index]
+                                    let path = work.appendingPathComponent("\(index).pcm")
+                                    let joined = !request.separate && index != request.chapters.last
+                                    let digest = try await Self.renderChapter(chapter, using: engines[worker], settings: request.speech,
+                                                                              joinedPause: joined ? request.chapterPause : 0, to: path) {
+                                        continuation.yield(.unit(index, $0))
                                     }
+                                    continuation.yield(.chapter(index, digest))
                                 }
                             }
-                            try await tasks.waitForAll()
                         }
-                        continuation.finish()
-                    } catch { continuation.finish(throwing: error) }
+                        for try await _ in tasks {}
+                    }
                 }
-                continuation.onTermination = { _ in synthesis.cancel() }
-            }
-            for try await (index, digest) in progress {
-                checkpoint.chapters[index] = digest
-                try saveCheckpoint()
-                completed += weights[index, default: 1]
-                let timeUsed = Date().timeIntervalSince(start)
-                let remaining = timeUsed * Double(total - completed) / Double(max(1, completed - initialWork))
-                notify(ExportStatus(fraction: 0.9 * Double(completed) / Double(total), chapter: request.book.chapters[index].title,
-                                    remaining: remaining, reused: false))
-                try Task.checkCancellation()
+                var partial = [Int: Double]()
+                for await update in updates {
+                    try Task.checkCancellation()
+                    let index: Int
+                    switch update {
+                    case let .unit(chapter, fraction):
+                        index = chapter
+                        partial[index] = weights[index, default: 1] * fraction
+                    case let .chapter(chapter, digest):
+                        index = chapter
+                        checkpoint.chapters[index] = digest
+                        try saveCheckpoint()
+                        partial.removeValue(forKey: index)
+                        completed += weights[index, default: 1]
+                    }
+                    let status = progress.status(completed + partial.values.reduce(0, +), chapter: request.book.chapters[index].title)
+                    await notify(status)
+                }
+                try await synthesis.waitForAll()
             }
         }
 
-        for (number, index) in missing.enumerated() {
+        for index in missing {
             try Task.checkCancellation()
             let temporaryName = ".parolu-" + UUID().uuidString
             let temporary = directory.appendingPathComponent(temporaryName)
@@ -196,24 +256,43 @@ actor AudiobookExporter {
             defer { if !moved { try? FileManager.default.removeItem(at: temporary) } }
             let group = groups[index]
             let title = request.separate ? request.book.chapters[group[0]].title : request.book.title
+            let label = "Finpretigo · " + title
+            let gaps = Set(group.dropLast().filter { !Self.endsAtDash(request.book.chapters[$0], speech: request.speech) })
+            let pauseBytes = request.chapterPause * VeraEngine.sampleRate / 1000 * 2
+            let inputs = group.map { work.appendingPathComponent("\($0).pcm") }
+            let totalBytes = try inputs.reduce(gaps.count * pauseBytes) {
+                $0 + (try $1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+            }
+            var written = 0
+            var lastReported = 0
+            await notify(progress.status(completed, chapter: label))
             let writer = try AudioWriter(url: temporary, format: request.format, title: title, author: request.book.author,
                                          album: request.book.title, cover: request.book.cover, track: request.separate ? index + 1 : nil)
-            for chapterIndex in group {
-                let input = try FileHandle(forReadingFrom: work.appendingPathComponent("\(chapterIndex).pcm"))
+            for (chapterIndex, path) in zip(group, inputs) {
+                let input = try FileHandle(forReadingFrom: path)
                 defer { try? input.close() }
                 while let data = try input.read(upToCount: 8192), !data.isEmpty {
                     try Task.checkCancellation()
                     try writer.append(data)
+                    written += data.count
+                    if written - lastReported >= 262_144 {
+                        lastReported = written
+                        let fraction = Double(written) / Double(max(1, totalBytes))
+                        await notify(progress.status(completed + groupWeights[index] * 0.9 * fraction, chapter: label))
+                    }
                 }
-                if chapterIndex != group.last, !Self.endsAtDash(request.book.chapters[chapterIndex], speech: request.speech) {
-                    var bytes = request.chapterPause * VeraEngine.sampleRate / 1000 * 2
+                if gaps.contains(chapterIndex) {
+                    var bytes = pauseBytes
                     while bytes > 0 {
                         let count = min(bytes, 8192)
                         try writer.append(Data(count: count))
                         bytes -= count
                     }
+                    written += pauseBytes
                 }
             }
+            await notify(progress.status(completed + groupWeights[index] * 0.9, chapter: label))
+            try Task.checkCancellation()
             try writer.finish()
             let digest = try FileDigest.sha256(temporary)
             checkpoint.pending[temporaryName] = Pending(name: names[index], hash: digest)
@@ -225,10 +304,11 @@ actor AudiobookExporter {
             try Data(digest.utf8).write(to: receipt(names[index]), options: .atomic)
             checkpoint.pending.removeValue(forKey: temporaryName)
             try saveCheckpoint()
-            notify(ExportStatus(fraction: 0.9 + 0.1 * Double(number + 1) / Double(missing.count), chapter: title, remaining: nil, reused: false))
+            completed += groupWeights[index]
+            await notify(progress.status(completed, chapter: label))
         }
         try FileManager.default.removeItem(at: work)
-        notify(ExportStatus(fraction: 1, chapter: request.book.title, remaining: 0, reused: missing.isEmpty))
+        await notify(ExportStatus(fraction: 1, chapter: request.book.title, remaining: nil, reused: missing.isEmpty))
         return outputs
     }
 
@@ -239,20 +319,25 @@ actor AudiobookExporter {
     }
 
     private static func renderChapter(_ chapter: Chapter, using engine: VeraEngine, settings: SpeechSettings,
-                                      joinedPause: Int, to destination: URL) async throws -> String {
+                                      joinedPause: Int, to destination: URL, notify: (Double) -> Void) async throws -> String {
         let temporary = destination.appendingPathExtension(UUID().uuidString)
         let handle = try createFile(temporary)
         defer { try? handle.close(); try? FileManager.default.removeItem(at: temporary) }
         let units = TextPipeline.segment(chapter.text)
+        let total = max(1, units.reduce(0) { $0 + $1.range.length })
+        var completed = 0
         for (index, unit) in units.enumerated() {
             try Task.checkCancellation()
             let pause = index + 1 == units.count ? (endsAtDash(chapter, speech: settings) ? joinedPause : 0) : unit.paragraphEnd ? settings.paragraphPause : settings.sentencePause
             let pcm = try await engine.render(unit.text, speech: settings, pauseAfter: pause)
             try handle.write(contentsOf: pcm.withUnsafeBytes { Data($0) })
+            completed += unit.range.length
+            notify(Double(completed) / Double(total))
         }
         if units.isEmpty { try handle.write(contentsOf: Data(count: 48)) }
         try handle.close()
         let digest = try FileDigest.sha256(temporary)
+        try Task.checkCancellation()
         guard rename(temporary.path, destination.path) == 0 else { throw ParoluError("Ne eblas konservi la pretan ĉapitron.") }
         return digest
     }

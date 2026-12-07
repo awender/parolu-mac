@@ -9,14 +9,18 @@ final class ReadingShortcut: ObservableObject {
     private var hotkey: EventHotKeyRef?
     private var handler: EventHandlerRef?
     private weak var model: AppModel?
+    private var held = false
 
     func configure(_ model: AppModel) {
         self.model = model
+        held = false
         if let hotkey { UnregisterEventHotKey(hotkey); self.hotkey = nil }
         guard !ProcessInfo.processInfo.arguments.contains("--parolu-ui-test"), model.preferences.hotkeyEnabled,
               let key = Self.codes[model.preferences.hotkey] else { return }
         if handler == nil {
-            var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+            let events = [kEventHotKeyPressed, kEventHotKeyReleased].map {
+                EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32($0))
+            }
             InstallEventHandler(GetApplicationEventTarget(), { _, event, user in
                 guard let user else { return OSStatus(eventNotHandledErr) }
                 var identifier = EventHotKeyID()
@@ -24,9 +28,10 @@ final class ReadingShortcut: ObservableObject {
                                                nil, MemoryLayout<EventHotKeyID>.size, nil, &identifier)
                 guard result == noErr, identifier.signature == 0x50524c55 else { return OSStatus(eventNotHandledErr) }
                 let handler = Unmanaged<ReadingShortcut>.fromOpaque(user).takeUnretainedValue()
-                Task { @MainActor in handler.read() }
+                let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
+                DispatchQueue.main.async { handler.receive(pressed: pressed) }
                 return noErr
-            }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &handler)
+            }, UInt32(events.count), events, Unmanaged.passUnretained(self).toOpaque(), &handler)
         }
         let result = RegisterEventHotKey(UInt32(key), UInt32(controlKey | shiftKey),
                                         EventHotKeyID(signature: 0x50524c55, id: 1), GetApplicationEventTarget(), 0, &hotkey)
@@ -38,25 +43,36 @@ final class ReadingShortcut: ObservableObject {
         _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
     }
 
-    private func read() {
-        guard let model else { return }
-        if model.playback.status != .stopped {
-            model.playback.toggle()
+    private func receive(pressed: Bool) {
+        guard pressed else { held = false; return }
+        guard !held else { return }
+        held = true
+        guard let model, model.canReadExternalSelection else { return }
+        guard AXIsProcessTrusted() else {
+            model.error = "Permesu al Parolu! uzi Alireblecon en Sistemagordoj, sub Privateco kaj sekureco."
+            NSApp.activate(ignoringOtherApps: true)
             return
         }
-        guard AXIsProcessTrusted(), let process = NSWorkspace.shared.frontmostApplication, process.processIdentifier != getpid() else { return }
+        let text = selectedText() ?? ""
+        model.readExternalSelection(text)
+        if text.trimmed.isEmpty { NSApp.activate(ignoringOtherApps: true) }
+    }
+
+    private func selectedText() -> String? {
+        guard let process = NSWorkspace.shared.frontmostApplication, process.processIdentifier != getpid() else { return nil }
         let application = AXUIElementCreateApplication(process.processIdentifier)
+        AXUIElementSetMessagingTimeout(application, 0.5)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(application, kAXFocusedUIElementAttribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return }
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         let focused = unsafeBitCast(value, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(focused, 0.5)
         var role: CFTypeRef?
         _ = AXUIElementCopyAttributeValue(focused, kAXSubroleAttribute as CFString, &role)
-        if role as? String == kAXSecureTextFieldSubrole { return }
+        if role as? String == kAXSecureTextFieldSubrole { return nil }
         var selection: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(focused, kAXSelectedTextAttribute as CFString, &selection) == .success,
-              let text = selection as? String, !text.trimmed.isEmpty else { return }
-        model.playback.read(text, from: 0, speech: model.preferences.speech, reportPosition: false)
+        guard AXUIElementCopyAttributeValue(focused, kAXSelectedTextAttribute as CFString, &selection) == .success else { return nil }
+        return selection as? String
     }
 
     private static let codes: [String: Int] = [

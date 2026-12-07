@@ -1,6 +1,12 @@
 import Foundation
 
 struct LibraryState: Codable {
+    enum BookCollection: String, CaseIterable {
+        case all = "Ĉiuj libroj"
+        case classics = "Klasikaj verkoj"
+        case personal = "Mia biblioteko"
+    }
+
     var books: [Book] = []
     var currentID: String?
     var hiddenHistory: Set<String> = []
@@ -8,6 +14,20 @@ struct LibraryState: Codable {
     var history: [Book] {
         books.filter { $0.lastRead != nil && !hiddenHistory.contains($0.id) }
             .sorted { ($0.lastRead ?? .distantPast) > ($1.lastRead ?? .distantPast) }
+    }
+
+    func books(in collection: BookCollection, matching query: String) -> [Book] {
+        let query = query.trimmed
+        return books.filter { book in
+            let included: Bool
+            switch collection {
+            case .all: included = true
+            case .classics: included = book.classicID != nil
+            case .personal: included = book.classicID == nil
+            }
+            return included && (query.isEmpty || book.title.localizedCaseInsensitiveContains(query) ||
+                                book.author.localizedCaseInsensitiveContains(query))
+        }.sorted { ($0.lastRead ?? .distantPast) > ($1.lastRead ?? .distantPast) }
     }
 
     mutating func remember(_ book: Book, opened: Bool = false) {

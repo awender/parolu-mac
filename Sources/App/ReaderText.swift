@@ -17,6 +17,7 @@ struct ReaderText: NSViewRepresentable {
         }
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !updating, let view = notification.object as? NSTextView else { return }
+            focus = nil
             owner.model.select(view.selectedRange())
         }
     }
@@ -57,7 +58,7 @@ struct ReaderText: NSViewRepresentable {
         defer { coordinator.updating = false }
         let changed = view.string != model.map.text
         if changed { view.string = model.map.text; coordinator.focus = nil }
-        view.isEditable = model.book.canEdit
+        view.isEditable = model.book.canEdit && !model.exporting
         let bounds = NSRange(location: 0, length: view.string.utf16.count)
         if coordinator.highlight != highlight || changed {
             view.layoutManager?.removeTemporaryAttribute(.backgroundColor, forCharacterRange: bounds)
@@ -122,7 +123,10 @@ struct ReaderText: UIViewRepresentable {
             if !updating { owner.model.updateText(view.text) }
         }
         func textViewDidChangeSelection(_ view: UITextView) {
-            if !updating { owner.model.select(view.selectedRange) }
+            if !updating {
+                focus = nil
+                owner.model.select(view.selectedRange)
+            }
         }
     }
 
@@ -156,7 +160,7 @@ struct ReaderText: UIViewRepresentable {
         defer { coordinator.updating = false }
         let changed = view.text != model.map.text
         if changed { view.text = model.map.text; coordinator.focus = nil }
-        view.isEditable = model.book.canEdit
+        view.isEditable = model.book.canEdit && !model.exporting
         let bounds = NSRange(location: 0, length: view.text.utf16.count)
         if coordinator.highlight != highlight || changed {
             let visible = highlight.flatMap { $0.length > 0 && NSMaxRange($0) <= bounds.length ? $0 : nil }

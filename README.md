@@ -8,7 +8,7 @@ The shared Xcode project is generated from `project.yml` by pinned XcodeGen 2.44
 
 The Windows release entry point is `python Tools/transfer.py submit-reviewed` after the reviewed candidate commit. It captures the current, byte-identical central model and configuration and the supplied classics. It transfers encrypted inputs by content ID to the candidate workflow. The GitHub workflow verifies the encrypted payload and the embedded resource hashes. The release key stays in the local ignored build directory and the repository's encrypted Actions secret. The encrypted transport protects the supplied content in the public repository. Transfer is for internal verification.
 
-The workflow builds on the stable Xcode supplied by GitHub's `macos-26` image. It runs exact phoneme and ID fixtures, offline inference into memory, document and export checks and native Mac/iPhone/iPad UI tests. It captures actual reader, classics and export screens. It then builds the Release app, checks the mounted DMG and the real ARM64 device IPA, and returns encrypted outputs. The release entry point follows the exact CI run, retrieves, verifies and installs its outputs in local `DIST`. The `retrieve --run-id RUN --commit SHA` subcommand can resume a separate retrieval. The script retains verified output in staging when a prior DIST exists.
+The workflow builds on the stable Xcode supplied by GitHub's `macos-26` image. It runs exact phoneme and ID fixtures, offline inference into memory, document and export checks and native Mac/iPhone/iPad UI tests. It captures actual reader, classics, library and export screens. It then builds the Release app, checks the mounted DMG and the real ARM64 device IPA, and returns encrypted outputs. The release entry point follows the exact CI run, retrieves, verifies and installs its outputs in local `DIST`. The `retrieve --run-id RUN --commit SHA` subcommand can resume a separate retrieval. The script retains verified output in staging when a prior DIST exists.
 
 The DMG uses ad hoc signing. The IPA is a candidate for end-user re-signing with their own Apple account. The embedded Vera extension uses Apple's speech-provider API. Compatibility with Personal Team provisioning, VoiceOver selection, and physical-device installation require separate verification.
 
@@ -18,6 +18,7 @@ Parolu! source uses GPL-3.0-or-later. The Esperanto logic, original artwork and 
 
 - [Microsoft ONNX Runtime package 1.31.1](https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime/1.31.1)
 - [ZIPFoundation 0.9.20](https://github.com/weichsel/ZIPFoundation/tree/0.9.20) and [SwiftSoup 2.8.8](https://github.com/scinfu/SwiftSoup/tree/2.8.8)
+- [swift-cmark 0.8.0](https://github.com/swiftlang/swift-cmark/tree/0.8.0)
 - [Tesseract 5.5.2 Apple packaging](https://github.com/lexiaoyao20/tesseract-Apple/tree/5.5.2), [Tesseract source](https://github.com/tesseract-ocr/tesseract), [Esperanto OCR data](https://github.com/tesseract-ocr/tessdata_fast)
 - [LAME Apple packaging 3.100.3](https://github.com/BB9z/LAME-xcframework/tree/3.100.3) and [LAME source](https://lame.sourceforge.io/)
 

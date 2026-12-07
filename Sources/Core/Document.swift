@@ -49,6 +49,7 @@ struct Book: Codable, Identifiable, Hashable {
 
     var canEdit: Bool { sourceName == nil && classicID == nil && !transient && format == "Teksto" }
     var canRemember: Bool { !transient && chapters.contains { !$0.text.trimmed.isEmpty } }
+    var readingText: String { chapters.map(\.text).joined(separator: "\n\n") }
 
     static func personal(_ text: String = "") -> Book {
         var book = Book(chapters: [Chapter(title: "Nova teksto")], automaticTitle: true)

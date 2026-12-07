@@ -76,18 +76,19 @@ def screenshots(platform, attachments):
     destination = ASSEMBLED / "screenshots" / platform
     destination.mkdir(parents=True, exist_ok=True)
     images = {}
+    expected = ("01-legilo", "02-klasikaj-verkoj", "03-sonlibroj", "04-biblioteko")
     for test in manifest:
         for attachment in test["attachments"]:
             title = attachment.get("suggestedHumanReadableName", "")
             exported = attachment.get("exportedFileName")
-            for name in ("01-legilo", "02-klasikaj-verkoj", "03-sonlibroj"):
+            for name in expected:
                 if name in title and exported:
                     path = src / exported
                     if path.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
                         raise RuntimeError(f"Invalid PNG attachment for {platform}: {name}")
                     shutil.copyfile(path, destination / f"{name}.png")
                     images[name] = sha(path)
-    if len(images) != 3:
+    if len(images) != len(expected):
         raise RuntimeError(f"Missing application captures for {platform}: {sorted(images)}")
 
 
