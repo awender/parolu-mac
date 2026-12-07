@@ -30,6 +30,7 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var fileDirectory: URL?
     private var meterFile: AVAudioFile?
     private var finishedPlaylist = false
+    private var stoppedSeek: Double?
     private let silent = ProcessInfo.processInfo.arguments.contains("--parolu-ui-test")
     private var shouldPause = false
 
@@ -115,7 +116,12 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
             if !silent, player?.play() == true { status = .playing }
             else if player == nil { status = .preparing }
         case .stopped:
-            if fileTitle != nil { playFile(at: finishedPlaylist ? 0 : fileIndex) }
+            guard fileTitle != nil else { return }
+            if let offset = stoppedSeek {
+                playFile(at: fileIndex, offset: offset)
+            } else {
+                playFile(at: finishedPlaylist ? 0 : fileIndex)
+            }
         }
     }
 
@@ -136,12 +142,15 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
         files = []
         fileDirectory = nil
         fileTitle = nil
+        stoppedSeek = nil
+        elapsed = 0
+        duration = 0
         waveform = []
     }
 
     func openAudio(_ urls: [URL], accessing directory: URL? = nil) {
         guard !urls.isEmpty else { return }
-        stop()
+        documentMode()
         files = urls
         fileDirectory = directory
         playFile(at: 0)
@@ -153,9 +162,10 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     func seek(_ newTime: Double) {
-        guard fileTitle != nil, let player else { return }
-        let time = min(max(0, newTime), player.duration)
-        player.currentTime = time
+        guard fileTitle != nil, newTime.isFinite else { return }
+        let time = min(max(0, newTime), duration)
+        if let player { player.currentTime = time }
+        else { stoppedSeek = time }
         elapsed = time
     }
 
@@ -190,6 +200,7 @@ final class Playback: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     private func playFile(at index: Int, offset: Double = 0, paused: Bool = false) {
         guard files.indices.contains(index) else { stop(); return }
+        stoppedSeek = nil
         stopPlayer()
         let url = files[index]
         let scope = fileDirectory ?? url

@@ -10,10 +10,17 @@ struct ReaderText: NSViewRepresentable {
         var updating = false
         var focus: NSRange?
         var highlight: NSRange?
+        private var editRange: NSRange?
         init(_ value: ReaderText) { owner = value }
+        func textView(_ view: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+            if !updating { editRange = affectedCharRange }
+            return true
+        }
         func textDidChange(_ notification: Notification) {
             guard !updating, let view = notification.object as? NSTextView else { return }
-            owner.model.updateText(view.string)
+            let range = editRange
+            editRange = nil
+            owner.model.updateText(view.string, replacing: range)
         }
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !updating, let view = notification.object as? NSTextView else { return }
@@ -118,9 +125,17 @@ struct ReaderText: UIViewRepresentable {
         var updating = false
         var focus: NSRange?
         var highlight: NSRange?
+        private var editRange: NSRange?
         init(_ value: ReaderText) { owner = value }
+        func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            if !updating { editRange = range }
+            return true
+        }
         func textViewDidChange(_ view: UITextView) {
-            if !updating { owner.model.updateText(view.text) }
+            guard !updating else { return }
+            let range = editRange
+            editRange = nil
+            owner.model.updateText(view.text, replacing: range)
         }
         func textViewDidChangeSelection(_ view: UITextView) {
             if !updating {

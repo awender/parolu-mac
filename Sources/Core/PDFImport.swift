@@ -53,7 +53,7 @@ enum PDFImport {
                     }
                 }
                 if extra.isEmpty { return nativeText.lineNormalized.components(separatedBy: "\n\n") }
-                return mixedRows(native: native, recognized: raster, extra: extra)
+                return mixedRows(native + extra)
             }
             if !paragraphs.isEmpty {
                 book.chapters.append(Chapter(title: "Paĝo \(index + 1)", paragraphs: paragraphs, page: index + 1))
@@ -79,38 +79,49 @@ enum PDFImport {
         return paragraphs
     }
 
-    private static func mixedRows(native: [Word], recognized: [Word], extra: [Word]) -> [String] {
-        let blocks = Dictionary(grouping: recognized, by: \.block)
-        var merged = Dictionary(grouping: extra, by: \.block)
-        let boxes = blocks.mapValues { $0.reduce(CGRect.null) { $0.union($1.box) } }
-        var outside = [Word]()
-        for word in native {
-            let candidates = boxes.filter { $0.value.insetBy(dx: -8, dy: -3).intersects(word.box) }.sorted { $0.key < $1.key }
-            if let candidate = candidates.max(by: { a, b in
-                let left = a.value.intersection(word.box)
-                let right = b.value.intersection(word.box)
-                return (left.isNull ? 0 : left.width * left.height) < (right.isNull ? 0 : right.width * right.height)
-            }) { merged[candidate.key, default: []].append(word) }
-            else { outside.append(word) }
-        }
-        var remaining = lineGroups(outside)
-        var result = [String]()
-        for (index, key) in merged.keys.sorted().enumerated() {
-            guard let box = boxes[key] else { continue }
-            var deferred = [[Word]]()
-            for line in remaining {
-                let bounds = line.reduce(CGRect.null) { $0.union($1.box) }
-                let sameColumn = bounds.maxX >= box.minX && bounds.minX <= box.maxX
-                if bounds.midY >= box.maxY, index == 0 || sameColumn {
-                    result.append(lineText(line))
-                } else {
-                    deferred.append(line)
+    private static func mixedRows(_ words: [Word]) -> [String] {
+        let heights = words.map(\.box.height).sorted()
+        guard !heights.isEmpty else { return [] }
+        let lineHeight = heights[heights.count / 2]
+
+        func readRegion(_ region: [Word], depth: Int) -> [String] {
+            guard region.count > 1, depth < 24 else { return rows(region) }
+            // Split on whitespace gutters before forming rows. A spanning heading can
+            // prevent a column split until its horizontal band is separated.
+            if let (left, right) = split(region, lower: \.box.minX, upper: \.box.maxX,
+                                         minimumGap: max(12, lineHeight * 1.5)) {
+                let leftBounds = left.reduce(CGRect.null) { $0.union($1.box) }
+                let rightBounds = right.reduce(CGRect.null) { $0.union($1.box) }
+                if min(leftBounds.maxY, rightBounds.maxY) > max(leftBounds.minY, rightBounds.minY) {
+                    return readRegion(left, depth: depth + 1) + readRegion(right, depth: depth + 1)
                 }
             }
-            remaining = deferred
-            result += rows(merged[key, default: []])
+            if let (bottom, top) = split(region, lower: \.box.minY, upper: \.box.maxY,
+                                         minimumGap: lineHeight * 0.6) {
+                return readRegion(top, depth: depth + 1) + readRegion(bottom, depth: depth + 1)
+            }
+            return rows(region)
         }
-        return result + remaining.map(lineText)
+        return readRegion(words, depth: 0)
+    }
+
+    private static func split(_ words: [Word], lower: KeyPath<Word, CGFloat>, upper: KeyPath<Word, CGFloat>,
+                              minimumGap: CGFloat) -> ([Word], [Word])? {
+        let sorted = words.sorted { $0[keyPath: lower] < $1[keyPath: lower] }
+        var edge = sorted[0][keyPath: upper]
+        var largestGap = minimumGap
+        var cut: Int?
+        for index in sorted.indices.dropFirst() {
+            let word = sorted[index]
+            let gap = word[keyPath: lower] - edge
+            if gap > largestGap {
+                largestGap = gap
+                cut = index
+            }
+            edge = max(edge, word[keyPath: upper])
+        }
+        guard let cut else { return nil }
+        return (Array(sorted[..<cut]), Array(sorted[cut...]))
     }
 
     private static func rows(_ words: [Word]) -> [String] {

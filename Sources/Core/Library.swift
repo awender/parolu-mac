@@ -10,6 +10,7 @@ struct LibraryState: Codable {
     var books: [Book] = []
     var currentID: String?
     var hiddenHistory: Set<String> = []
+    var positionGeneration: UUID?
 
     var history: [Book] {
         books.filter { $0.lastRead != nil && !hiddenHistory.contains($0.id) }
@@ -49,7 +50,7 @@ struct LibraryState: Codable {
     }
 }
 
-struct StateStore {
+struct StateStore: Sendable {
     let directory: URL
     init(directory: URL? = nil) throws {
         if let directory { self.directory = directory }
@@ -82,6 +83,77 @@ struct StateStore {
             }
         }
         try updated.write(to: path, options: .atomic)
+    }
+}
+
+struct ReadingPositions: Codable {
+    struct Entry: Codable {
+        let position: Int
+        let lastRead: Date
+    }
+
+    let generation: UUID?
+    let entries: [String: Entry]
+
+    init(_ library: LibraryState, generation: UUID?) {
+        self.generation = generation
+        var entries = [String: Entry]()
+        for book in library.books {
+            if let lastRead = book.lastRead {
+                entries[book.id] = Entry(position: book.position, lastRead: lastRead)
+            }
+        }
+        self.entries = entries
+    }
+
+    func restore(in library: inout LibraryState) {
+        // A checkpoint is valid only for the library snapshot it was written against.
+        guard generation == library.positionGeneration else { return }
+        for index in library.books.indices {
+            guard let entry = entries[library.books[index].id] else { continue }
+            library.books[index].position = entry.position
+            library.books[index].lastRead = entry.lastRead
+        }
+    }
+}
+
+final class LibraryWriter: @unchecked Sendable {
+    private let store: StateStore
+    private let queue = DispatchQueue(label: "Parolu.LibraryWriter", qos: .utility)
+    // The generation and counters are accessed only on queue.
+    private var generation: UUID?
+    private var savedLibrary = 0
+    private var savedPositions = 0
+
+    init(store: StateStore, generation: UUID?) {
+        self.store = store
+        self.generation = generation
+    }
+
+    func save(_ library: LibraryState, changes: Int, positions: Int) async throws {
+        try await withCheckedThrowingContinuation { (completion: CheckedContinuation<Void, Error>) in
+            queue.async {
+                completion.resume(with: Result { try self.write(library, changes: changes, positions: positions) })
+            }
+        }
+    }
+
+    func finish(_ library: LibraryState, changes: Int, positions: Int) throws {
+        try queue.sync { try write(library, changes: changes, positions: positions) }
+    }
+
+    private func write(_ library: LibraryState, changes: Int, positions: Int) throws {
+        if changes > savedLibrary {
+            var snapshot = library
+            snapshot.positionGeneration = UUID()
+            try store.write(snapshot, to: "library.json")
+            generation = snapshot.positionGeneration
+            savedLibrary = changes
+            savedPositions = positions
+        } else if positions > savedPositions {
+            try store.write(ReadingPositions(library, generation: generation), to: "reading-positions.json")
+            savedPositions = positions
+        }
     }
 }
 

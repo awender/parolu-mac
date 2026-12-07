@@ -51,6 +51,9 @@ final class AppModel: ObservableObject {
     private var importTask: Task<Void, Never>?
     private var exportTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
+    private var libraryWriter: LibraryWriter?
+    private var libraryChanges = 0
+    private var positionChanges = 0
     private var started = false
     private var libraryReady = false
 
@@ -99,6 +102,11 @@ final class AppModel: ObservableObject {
             exporter = AudiobookExporter(store: store)
             preferences = try store.read("settings.json", as: Preferences.self) ?? Preferences()
             library = try store.read("library.json", as: LibraryState.self) ?? LibraryState()
+            do {
+                let progress = try store.read("reading-positions.json", as: ReadingPositions.self)
+                progress?.restore(in: &library)
+            } catch { report(error) }
+            libraryWriter = LibraryWriter(store: store, generation: library.positionGeneration)
             libraryReady = true
             lastExport = try store.read("last-export.json", as: ExportRequest.self)
             classics = try Classics.catalog()
@@ -127,16 +135,18 @@ final class AppModel: ObservableObject {
         spokenRange = nil
         exportStatus = nil
         exportFormID = UUID()
-        library.remember(selected, opened: opened)
-        if opened { screen = .reader }
+        if opened {
+            library.remember(selected, opened: true)
+            screen = .reader
+            scheduleSave()
+        }
         search = ""
-        scheduleSave()
     }
 
-    func updateText(_ text: String) {
+    func updateText(_ text: String, replacing edit: NSRange? = nil) {
         guard !exporting, book.canEdit, !map.text.utf8.elementsEqual(text.utf8) else { return }
         playback.documentMode()
-        book.edit(text)
+        book.edit(text, replacing: edit)
         map = ReadingMap(book)
         resetSearchPosition()
         spokenRange = nil
@@ -161,8 +171,9 @@ final class AppModel: ObservableObject {
     private func rememberPosition(_ position: Int) {
         guard !exporting else { return }
         book.position = min(max(0, position), map.text.utf16.count)
+        guard !book.transient, library.books.contains(where: { $0.id == book.id }) else { return }
         library.remember(book)
-        scheduleSave()
+        scheduleSave(libraryChanged: false)
     }
 
     func jump(_ direction: Int) {
@@ -394,18 +405,33 @@ final class AppModel: ObservableObject {
         do { try store?.write(preferences, to: "settings.json") } catch { report(error) }
     }
 
-    private func scheduleSave() {
-        saveTask?.cancel()
+    private func scheduleSave(libraryChanged: Bool = true) {
+        if libraryChanged { libraryChanges += 1 }
+        else { positionChanges += 1 }
+        guard saveTask == nil else { return }
         saveTask = Task {
             do {
                 try await Task.sleep(for: .milliseconds(300))
-                flush()
+                try Task.checkCancellation()
+                saveTask = nil
+                await saveInBackground()
             } catch {}
         }
     }
 
+    func saveInBackground() async {
+        saveTask?.cancel()
+        saveTask = nil
+        do {
+            try await libraryWriter?.save(library, changes: libraryChanges, positions: positionChanges)
+        } catch { report(error) }
+    }
+
     func flush() {
-        guard libraryReady else { return }
-        do { try store?.write(library, to: "library.json") } catch { report(error) }
+        saveTask?.cancel()
+        saveTask = nil
+        do {
+            try libraryWriter?.finish(library, changes: libraryChanges, positions: positionChanges)
+        } catch { report(error) }
     }
 }

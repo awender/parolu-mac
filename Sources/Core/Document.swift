@@ -57,13 +57,77 @@ struct Book: Codable, Identifiable, Hashable {
         return book
     }
 
-    mutating func edit(_ text: String) {
+    mutating func edit(_ text: String, replacing editedRange: NSRange? = nil) {
         guard canEdit, !chapters.isEmpty else { return }
+        let previous = bookmarks.isEmpty ? nil : readingText
         chapters[0].paragraphs = text.lineNormalized.components(separatedBy: "\n\n")
+        if let previous {
+            rebaseBookmarks(from: previous, to: readingText, replacing: editedRange)
+        }
         if automaticTitle {
             let firstLine = text.trimmed.components(separatedBy: .newlines).first ?? ""
             let label = firstLine.trimmed.prefix(70)
             title = label.isEmpty ? "Nova teksto" : String(label)
+        }
+    }
+
+    private mutating func rebaseBookmarks(from oldText: String, to newText: String, replacing edit: NSRange?) {
+        let old = Array(oldText.utf16)
+        let new = Array(newText.utf16)
+        guard old != new else { return }
+        let delta = new.count - old.count
+        let replaced: Range<Int>
+        if let edit, edit.location >= 0, edit.location <= old.count,
+           edit.length >= 0, edit.length <= old.count - edit.location,
+           edit.length + delta >= 0,
+           old[..<edit.location].elementsEqual(new.prefix(edit.location)),
+           old[NSMaxRange(edit)...].elementsEqual(new[(NSMaxRange(edit) + delta)...]) {
+            replaced = edit.location..<NSMaxRange(edit)
+        } else {
+            let prefix = zip(old, new).lazy.prefix { $0.0 == $0.1 }.count
+            let suffix = zip(old[prefix...].reversed(), new[prefix...].reversed()).lazy.prefix { $0.0 == $0.1 }.count
+            replaced = prefix..<(old.count - suffix)
+        }
+        let oldUnits = TextPipeline.segment(oldText, maximum: Int.max)
+        let newUnits = TextPipeline.segment(newText, maximum: Int.max)
+        bookmarks = bookmarks.compactMap { original in
+            guard let unit = oldUnits.first(where: { NSMaxRange($0.range) > original.position }) else { return nil }
+            let start = unit.range.location
+            let end = NSMaxRange(unit.range)
+            let anchor = max(start, original.position)
+            var bookmark = original
+            if end <= replaced.lowerBound { return bookmark }
+            if start >= replaced.upperBound {
+                bookmark.position = anchor + delta
+                return bookmark
+            }
+
+            let preserved = newUnits.filter {
+                $0.range.location >= replaced.lowerBound && NSMaxRange($0.range) <= replaced.upperBound + delta
+                    && $0.text.utf16.elementsEqual(unit.text.utf16)
+            }
+            if preserved.count == 1 {
+                bookmark.position = preserved[0].range.location + (anchor - start)
+                return bookmark
+            }
+            if preserved.count > 1 { return nil }
+
+            // Reattach to the surviving part of this unit if the original anchor was replaced.
+            let prefixEnd = min(end, replaced.lowerBound)
+            let suffixStart = max(start, replaced.upperBound)
+            if anchor < prefixEnd {
+                bookmark.position = anchor
+            } else if suffixStart < end,
+                      TextPipeline.hasSpokenContent(String(decoding: old[suffixStart..<end], as: UTF16.self)) {
+                bookmark.position = max(anchor, suffixStart) + delta
+            } else if start < prefixEnd,
+                      TextPipeline.hasSpokenContent(String(decoding: old[start..<prefixEnd], as: UTF16.self)) {
+                bookmark.position = start
+            } else {
+                return nil
+            }
+            bookmark.label = TextPipeline.preview(newText, at: bookmark.position)
+            return bookmark.label.isEmpty ? nil : bookmark
         }
     }
 

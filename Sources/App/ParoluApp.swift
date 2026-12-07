@@ -2,6 +2,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 #if os(macOS)
 import AppKit
+#else
+import UIKit
 #endif
 
 @main
@@ -24,7 +26,21 @@ struct ParoluApp: App {
         let workspace = Workspace(model: model)
             .task { model.start() }
             .onChange(of: phase) { _, value in
-                if value != .active { model.flush() }
+                if value != .active {
+                    #if os(iOS)
+                    let application = UIApplication.shared
+                    var lease = UIBackgroundTaskIdentifier.invalid
+                    let finish = {
+                        guard lease != .invalid else { return }
+                        application.endBackgroundTask(lease)
+                        lease = .invalid
+                    }
+                    lease = application.beginBackgroundTask(expirationHandler: finish)
+                    Task { await model.saveInBackground(); finish() }
+                    #else
+                    Task { await model.saveInBackground() }
+                    #endif
+                }
             }
         #if os(macOS)
         return workspace

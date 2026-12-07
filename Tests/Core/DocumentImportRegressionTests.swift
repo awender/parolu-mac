@@ -1,0 +1,116 @@
+import CoreGraphics
+import CoreText
+import XCTest
+@testable import Parolu
+
+final class DocumentImportRegressionTests: XCTestCase {
+    func testOfficeImportPreservesParagraphOwnershipAndWordSeparators() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let docx = try archive("nested.docx", part: "word/document.xml", in: directory, xml: """
+        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                    xmlns:v="urn:schemas-microsoft-com:vml"
+                    xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+                    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+          <w:body>
+            <w:p><w:r><w:t xml:space="preserve">Jen </w:t></w:r>
+              <w:r><mc:AlternateContent>
+                <mc:Choice Requires="wps"><w:drawing><wps:txbx><w:txbxContent>
+                  <w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>En la skatolo.</w:t></w:r></w:p>
+                </w:txbxContent></wps:txbx></w:drawing></mc:Choice>
+                <mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent>
+                  <w:p><w:r><w:t>En la skatolo.</w:t></w:r></w:p>
+                </w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback>
+              </mc:AlternateContent></w:r>
+              <w:r><w:t>la ekstera frazo.</w:t></w:r>
+            </w:p>
+            <w:p><w:r><w:t>En la skatolo.</w:t><w:tab/><w:t>Denove.</w:t></w:r></w:p>
+          </w:body>
+        </w:document>
+        """)
+        let word = try await DocumentImporter.read(docx)
+        XCTAssertEqual(word.chapters.map(\.paragraphs), [["Jen la ekstera frazo."], ["En la skatolo.", "En la skatolo. Denove."]])
+        XCTAssertEqual(ReadingMap(word).text, "Jen la ekstera frazo.\n\nEn la skatolo.\n\nEn la skatolo. Denove.")
+
+        let odt = try archive("separators.odt", part: "content.xml", in: directory, xml: """
+        <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+                                 xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+          <office:body><office:text>
+            <text:h text:outline-level="1">Unua<text:s/>sekcio</text:h>
+            <text:p>Saluton<text:tab/><text:span>amikoj<text:s text:c="3"/>kaj</text:span><text:line-break/>fratoj!</text:p>
+          </office:text></office:body>
+        </office:document-content>
+        """)
+        let openDocument = try await DocumentImporter.read(odt)
+        XCTAssertEqual(ReadingMap(openDocument).text, "Unua sekcio\n\nSaluton amikoj kaj fratoj!")
+    }
+
+    func testMixedPDFReadsWholeColumnsAndKeepsNativeAndRasterOnlyPages() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let consumer = try XCTUnwrap(CGDataConsumer(url: url as CFURL))
+        var page = CGRect(x: 0, y: 0, width: 610, height: 750)
+        let pdf = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: &page, nil))
+        let raster = try rasterLine("Dua linio.")
+
+        pdf.beginPDFPage(nil)
+        draw("Dokumento kun du kolumnoj por legado", in: pdf, at: CGPoint(x: 42, y: 682), size: 23)
+        draw("Unua linio.", in: pdf, at: CGPoint(x: 42, y: 565))
+        pdf.draw(raster, in: CGRect(x: 42, y: 524, width: 225, height: 42))
+        draw("Tria linio.", in: pdf, at: CGPoint(x: 42, y: 501))
+        draw("Kvara linio.", in: pdf, at: CGPoint(x: 345, y: 565))
+        draw("Kvina linio.", in: pdf, at: CGPoint(x: 345, y: 533))
+        draw("Sesa linio.", in: pdf, at: CGPoint(x: 345, y: 501))
+        pdf.endPDFPage()
+        pdf.beginPDFPage(nil)
+        draw("Unua linio.", in: pdf, at: CGPoint(x: 42, y: 565))
+        pdf.endPDFPage()
+        pdf.beginPDFPage(nil)
+        pdf.draw(raster, in: CGRect(x: 42, y: 524, width: 225, height: 42))
+        pdf.endPDFPage()
+        pdf.closePDF()
+
+        let book = try await DocumentImporter.read(url)
+        XCTAssertEqual(book.chapters.map(\.page), [1, 2, 3])
+        XCTAssertEqual(ReadingMap(book).sentences.map(\.text), [
+            "Dokumento kun du kolumnoj por legado", "Unua linio.", "Dua linio.", "Tria linio.",
+            "Kvara linio.", "Kvina linio.", "Sesa linio.", "Unua linio.", "Dua linio."
+        ])
+    }
+
+    private func archive(_ name: String, part: String, in directory: URL, xml: String) throws -> URL {
+        let file = directory.appendingPathComponent(name)
+        let content = directory.appendingPathComponent(part)
+        try FileManager.default.createDirectory(at: content.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try xml.write(to: content, atomically: true, encoding: .utf8)
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zip.currentDirectoryURL = directory
+        zip.arguments = ["-q", file.path, part]
+        try zip.run()
+        zip.waitUntilExit()
+        XCTAssertEqual(zip.terminationStatus, 0)
+        return file
+    }
+
+    private func draw(_ text: String, in context: CGContext, at position: CGPoint, size: CGFloat = 20) {
+        let font = CTFontCreateWithName("Helvetica" as CFString, size, nil)
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): font
+        ]))
+        context.textMatrix = .identity
+        context.textPosition = position
+        CTLineDraw(line, context)
+    }
+
+    private func rasterLine(_ text: String) throws -> CGImage {
+        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 450, height: 84, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        bitmap.setFillColor(gray: 1, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: 0, width: 450, height: 84))
+        bitmap.setFillColor(gray: 0, alpha: 1)
+        draw(text, in: bitmap, at: CGPoint(x: 0, y: 18), size: 40)
+        return try XCTUnwrap(bitmap.makeImage())
+    }
+}

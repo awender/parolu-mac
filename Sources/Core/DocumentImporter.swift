@@ -126,7 +126,11 @@ enum DocumentImporter {
         let author = meta?.first("creator")?.text.trimmed ?? ""
         if kind == "odt" {
             return makeBook(title: title, author: author, blocks: doc.descendants("p", "h", stopAtMatch: true).map {
-                ($0.text, $0.name == "h" ? Int($0.attributes["outline-level"] ?? "") ?? 1 : 0)
+                let text = $0.text { element in
+                    // The reading representation collapses repeated whitespace.
+                    ["s", "tab", "line-break"].contains(element.name) ? " " : nil
+                }
+                return (text, $0.name == "h" ? Int($0.attributes["outline-level"] ?? "") ?? 1 : 0)
             })
         }
         let styles = try xml("word/styles.xml", from: archive)
@@ -138,11 +142,14 @@ enum DocumentImporter {
             let level = direct.map { $0 + 1 } ?? (heading ? id.last?.wholeNumberValue ?? 0 : 0)
             if (1...9).contains(level) { levels[id.lowercased()] = level }
         }
-        return makeBook(title: title, author: author, blocks: doc.descendants("p").map { p in
-            let direct = p.first("outlineLvl")?.attributes["val"].flatMap(Int.init)
-            let style = p.first("pStyle")?.attributes["val"]?.lowercased() ?? ""
+        return makeBook(title: title, author: author, blocks: doc.descendants("p", wordAlternates: true).map { p in
+            let properties = p.children.first { $0.name == "pPr" }
+            let direct = properties?.first("outlineLvl")?.attributes["val"].flatMap(Int.init)
+            let style = properties?.first("pStyle")?.attributes["val"]?.lowercased() ?? ""
             let level = direct.map { (0...8).contains($0) ? $0 + 1 : 0 } ?? levels[style, default: 0]
-            return (p.descendants("t", "tab", "br").map { $0.name == "t" ? $0.text : " " }.joined(), level)
+            let runs = p.descendants("t", "tab", "br", excluding: "p", wordAlternates: true)
+            let text = runs.map { $0.name == "t" ? $0.text : " " }.joined()
+            return (text, level)
         })
     }
 
@@ -356,7 +363,13 @@ final class XMLPart: NSObject, XMLParserDelegate {
     private var stack = [XMLPart]()
     private var invalid = false
 
-    var text: String { fragments.map { ($0 as? XMLPart)?.text ?? ($0 as? String ?? "") }.joined() }
+    var text: String { text(replacing: { _ in nil }) }
+    func text(replacing replacement: (XMLPart) -> String?) -> String {
+        fragments.map { fragment in
+            guard let element = fragment as? XMLPart else { return fragment as? String ?? "" }
+            return replacement(element) ?? element.text(replacing: replacement)
+        }.joined()
+    }
     init(name: String, attributes: [String: String] = [:]) {
         self.name = name
         self.attributes = attributes
@@ -393,15 +406,23 @@ final class XMLPart: NSObject, XMLParserDelegate {
         for child in children { if let result = child.first(name) { return result } }
         return nil
     }
-    func descendants(_ names: String..., stopAtMatch: Bool = false) -> [XMLPart] {
+    func descendants(_ names: String..., stopAtMatch: Bool = false, excluding: String? = nil,
+                     wordAlternates: Bool = false) -> [XMLPart] {
         let names = Set(names)
         var result = [XMLPart]()
         func collect(_ node: XMLPart) {
+            guard node.name != excluding else { return }
             if names.contains(node.name) {
                 result.append(node)
                 if stopAtMatch { return }
             }
-            node.children.forEach(collect)
+            if wordAlternates, node.name == "AlternateContent" {
+                let choice = node.children.first { $0.name == "Choice" && $0.first("t") != nil }
+                    ?? node.children.first { $0.name == "Fallback" }
+                if let choice { collect(choice) }
+            } else {
+                node.children.forEach(collect)
+            }
         }
         children.forEach(collect)
         return result

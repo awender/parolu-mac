@@ -1,7 +1,130 @@
+import AVFoundation
 import XCTest
 @testable import Parolu
 
 final class ReadingAndExportTests: XCTestCase {
+    @MainActor
+    func testSpokenPositionsRestoreAcrossDocumentSwitchWithoutRewritingLibrary() async throws {
+        let render = HeldRender("Fina frazo.")
+        let (model, path) = makeModel(render)
+        defer { try? FileManager.default.removeItem(at: path) }
+        defer { render.release(); model.playback.stop() }
+        let book = Book.personal("Unua frazo. Dua frazo. Fina frazo.")
+        model.activate(book)
+        await model.saveInBackground()
+        let libraryFile = path.appendingPathComponent("library.json")
+        let original = try Data(contentsOf: libraryFile)
+        let store = try StateStore(directory: path)
+        model.play()
+
+        for unit in model.map.sentences.prefix(2) {
+            try await waitFor { model.playback.range == unit.range }
+            await model.saveInBackground()
+            let positions = try XCTUnwrap(store.read("reading-positions.json", as: ReadingPositions.self))
+            XCTAssertEqual(positions.entries[book.id]?.position, unit.range.location)
+            XCTAssertEqual(try Data(contentsOf: libraryFile), original)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: libraryFile.appendingPathExtension("bak").path))
+        }
+        let position = model.map.sentences[1].range.location
+        let restored = AppModel()
+        restored.start(in: path)
+        XCTAssertEqual(restored.book.position, position)
+
+        let other = Book.personal("Alia dokumento.")
+        model.activate(other)
+        await model.saveInBackground()
+        let reopened = AppModel()
+        reopened.start(in: path)
+        XCTAssertEqual(reopened.book.id, other.id)
+        let resumed = try XCTUnwrap(reopened.library.books.first { $0.id == book.id })
+        reopened.activate(resumed)
+        XCTAssertEqual(reopened.book.position, position)
+    }
+
+    @MainActor
+    func testBookmarksFollowUTF16EditsAndAreRemovedWithTheirSentence() async throws {
+        let (model, path) = makeModel(HeldRender(""))
+        defer { try? FileManager.default.removeItem(at: path) }
+        let prefix = "😀 Unua frazo. "
+        let marked = "Jen la markita frazo."
+        let repeated = " Jen la markita frazo."
+        let suffix = " Alia frazo."
+        model.activate(.personal(prefix + marked + repeated + suffix))
+        model.move(to: prefix.utf16.count)
+        model.bookmark()
+        let id = try XCTUnwrap(model.book.bookmarks.first?.id)
+        let insertion = "🦋 Enkonduko. "
+        model.updateText(insertion + prefix + marked + repeated + suffix, replacing: NSRange(location: 0, length: 0))
+        XCTAssertEqual(model.book.bookmarks.first?.position, (insertion + prefix).utf16.count)
+        model.updateText(insertion + marked + repeated + suffix,
+                         replacing: NSRange(location: insertion.utf16.count, length: prefix.utf16.count))
+        await model.saveInBackground()
+
+        let reopened = AppModel()
+        reopened.start(in: path)
+        let bookmark = try XCTUnwrap(reopened.book.bookmarks.first)
+        XCTAssertEqual(bookmark.id, id)
+        reopened.move(to: bookmark.position)
+        XCTAssertEqual(reopened.book.position, insertion.utf16.count)
+        let index = try XCTUnwrap(reopened.map.index(at: reopened.book.position))
+        XCTAssertEqual(reopened.map.text.slice(reopened.map.sentences[index].range), marked)
+        reopened.updateText(insertion + String(repeated.dropFirst()) + suffix,
+                            replacing: NSRange(location: insertion.utf16.count, length: marked.utf16.count + 1))
+        await reopened.saveInBackground()
+        let afterDeletion = AppModel()
+        afterDeletion.start(in: path)
+        XCTAssertTrue(afterDeletion.book.bookmarks.isEmpty)
+        XCTAssertTrue(afterDeletion.map.text.contains(marked))
+    }
+
+    @MainActor
+    func testAudioSeekWhileStoppedAndAfterPlaylistCompletion() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let playback = Playback(muted: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        defer { playback.stop() }
+        let first = directory.appendingPathComponent("first.wav")
+        let second = directory.appendingPathComponent("second.wav")
+        try writeSilence(to: first)
+        try writeSilence(to: second)
+        playback.openAudio([first, second])
+        XCTAssertEqual(playback.status, .playing)
+        playback.stop()
+        playback.seek(1.2)
+        XCTAssertEqual(playback.status, .stopped)
+        XCTAssertEqual(playback.elapsed, 1.2, accuracy: 0.001)
+        playback.toggle()
+        XCTAssertEqual(playback.fileTitle, "first")
+        try await waitFor(timeout: .milliseconds(800)) { playback.status == .playing && playback.elapsed > 1.23 }
+
+        try await waitFor { playback.status == .stopped && playback.fileTitle == "second" }
+        XCTAssertEqual(playback.elapsed, playback.duration)
+        playback.seek(1.3)
+        XCTAssertEqual(playback.status, .stopped)
+        XCTAssertEqual(playback.elapsed, 1.3, accuracy: 0.001)
+        playback.toggle()
+        XCTAssertEqual(playback.fileTitle, "second")
+        try await waitFor(timeout: .milliseconds(800)) { playback.status == .playing && playback.elapsed > 1.33 }
+
+        playback.stop()
+        playback.seek(1.5)
+        playback.openAudio([first])
+        XCTAssertEqual(playback.fileTitle, "first")
+        XCTAssertEqual(playback.elapsed, 0)
+        XCTAssertEqual(playback.status, .playing)
+    }
+
+    private func writeSilence(to url: URL) throws {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 32_000))
+        buffer.frameLength = buffer.frameCapacity
+        let channel = try XCTUnwrap(buffer.floatChannelData)[0]
+        for index in 0..<Int(buffer.frameLength) { channel[index] = 0 }
+        let file = try AVAudioFile(forWriting: url, settings: format.settings)
+        try file.write(from: buffer)
+    }
+
     @MainActor
     func testSearchReplacesPendingAudioAndStartsAtTheMatchedSentence() async throws {
         let render = HeldRender("Unua frazo.")
