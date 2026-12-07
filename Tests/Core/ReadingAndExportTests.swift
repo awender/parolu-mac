@@ -62,16 +62,18 @@ final class ReadingAndExportTests: XCTestCase {
         XCTAssertEqual(progress.generation, adopted.positionGeneration)
         let lastPosition = model.book.position
 
-        model.updateText("Alia dokumenta teksto. Jen nova frazo.")
+        model.updateText("Alia dokumenta teksto. Jen nova frazo. Jen la fino.")
         model.move(to: 0)
         await model.saveInBackground()
-        let newPosition = model.map.sentences[1].range.location
+        model.move(to: model.map.sentences[1].range.location)
+        await model.saveInBackground()
+        let newPosition = model.map.sentences[2].range.location
         model.move(to: newPosition)
         await model.saveInBackground()
         let edited = AppModel()
         edited.start(in: directory)
         XCTAssertEqual(edited.book.position, newPosition)
-        XCTAssertEqual(edited.map.text, "Alia dokumenta teksto. Jen nova frazo.")
+        XCTAssertEqual(edited.map.text, "Alia dokumenta teksto. Jen nova frazo. Jen la fino.")
 
         try Data("bad".utf8).write(to: directory.appendingPathComponent("library.json"))
         let recovered = AppModel()
@@ -120,6 +122,11 @@ final class ReadingAndExportTests: XCTestCase {
         var book = Book.personal("Jen la frazo.")
         book.bookmarks = [Bookmark(position: 0, label: "Jen la frazo.")]
         book.edit("Jen aliaĵo. Jen la frazo. Plia la frazo.", replacing: NSRange(location: 4, length: 0))
+        XCTAssertEqual(book.bookmarks.first?.position, 0)
+
+        book = Book.personal("Jen la frazo.")
+        book.bookmarks = [Bookmark(position: 0, label: "Jen la frazo.")]
+        book.edit("Jen la frazo. Jen la frazo.", replacing: NSRange(location: 4, length: 9))
         XCTAssertEqual(book.bookmarks.first?.position, 0)
     }
 
@@ -196,9 +203,10 @@ final class ReadingAndExportTests: XCTestCase {
         XCTAssertEqual(model.book.position, matched.range.location)
         XCTAssertEqual(model.map.text.slice(model.selection), "grava")
         XCTAssertEqual(model.focusRange, model.selection)
-        model.flush()
-        let saved = try StateStore(directory: path).read("library.json", as: LibraryState.self)
-        XCTAssertEqual(saved?.books.first?.position, matched.range.location)
+        await model.saveInBackground()
+        let reopened = AppModel()
+        reopened.start(in: path)
+        XCTAssertEqual(reopened.book.position, matched.range.location)
 
         render.release()
         model.play()

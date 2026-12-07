@@ -78,14 +78,18 @@ struct StateStore: Sendable {
         return nil
     }
 
-    func write<T: Codable>(_ value: T, to name: String) throws {
+    func write<T: Codable>(_ value: T, to name: String, updatingBackup: ((T) -> T?)? = nil) throws {
         let path = directory.appendingPathComponent(name)
-        let updated = try JSONEncoder().encode(value)
+        let encoder = JSONEncoder()
+        let updated = try encoder.encode(value)
         if FileManager.default.fileExists(atPath: path.path) {
             let previous = try Data(contentsOf: path)
             // Preserve a healthy existing backup when replacing an unreadable primary.
-            if (try? JSONDecoder().decode(T.self, from: previous)) != nil {
-                try previous.write(to: path.appendingPathExtension("bak"), options: .atomic)
+            if let decoded = try? JSONDecoder().decode(T.self, from: previous) {
+                let backup: Data
+                if let refreshed = updatingBackup?(decoded) { backup = try encoder.encode(refreshed) }
+                else { backup = previous }
+                try backup.write(to: path.appendingPathExtension("bak"), options: .atomic)
             }
         }
         try updated.write(to: path, options: .atomic)
@@ -153,7 +157,14 @@ final class LibraryWriter: @unchecked Sendable {
             var snapshot = library
             let nextGeneration = UUID()
             snapshot.positionGeneration = nextGeneration
-            try store.write(snapshot, to: "library.json")
+            try store.write(snapshot, to: "library.json") { previous in
+                let previousGeneration = previous.positionGeneration
+                guard let checkpoint = try? self.store.read("reading-positions.json", as: ReadingPositions.self,
+                                                             matching: { $0.generation == previousGeneration }) else { return nil }
+                var backup = previous
+                checkpoint.restore(in: &backup)
+                return backup
+            }
             generation = nextGeneration
             savedLibrary = changes
             savedPositions = positions

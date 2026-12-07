@@ -104,6 +104,9 @@ struct Book: Codable, Identifiable, Hashable {
             }
 
             // A replacement may move the complete unit. An insertion leaves the original anchor available.
+            if newUnits.contains(where: { $0.range.location == start && $0.text.utf16.elementsEqual(unit.text.utf16) }) {
+                return bookmark
+            }
             let preserved = newUnits.filter {
                 $0.range.location >= replaced.lowerBound && NSMaxRange($0.range) <= replacementEnd
                     && $0.text.utf16.elementsEqual(unit.text.utf16)

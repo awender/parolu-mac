@@ -95,8 +95,8 @@ final class DocumentImportRegressionTests: XCTestCase {
     }
 
     func testMixedPDFLayoutUsesOCRBlocksForANarrowGutter() {
-        func word(_ text: String, x: CGFloat, y: CGFloat, width: CGFloat = 65, block: Int = 0) -> PDFImport.Word {
-            PDFImport.Word(text: text, box: CGRect(x: x, y: y, width: width, height: 14), block: block)
+        func word(_ text: String, x: CGFloat, y: CGFloat, width: CGFloat = 65, height: CGFloat = 14, block: Int = 0) -> PDFImport.Word {
+            PDFImport.Word(text: text, box: CGRect(x: x, y: y, width: width, height: height), block: block)
         }
         let nativeTop = word("Unua", x: 40, y: 160)
         let nativeBottom = word("Kvara", x: 123, y: 140)
@@ -106,10 +106,13 @@ final class DocumentImportRegressionTests: XCTestCase {
             word("Unua", x: 40, y: 160, width: 76, block: 1), leftBottom,
             rightTop, word("Kvara", x: 121, y: 140, block: 2)
         ]
-        let heading = [word("Komuna", x: 40, y: 210), word("titolo", x: 123, y: 210)]
-        let merged = heading + [nativeTop, nativeBottom, leftBottom, rightTop]
-        XCTAssertEqual(PDFImport.mixedRows(merged, recognized: recognized),
+        let body = [nativeTop, nativeBottom, leftBottom, rightTop]
+        let heading = [word("Komuna", x: 40, y: 180, height: 18), word("titolo", x: 123, y: 180, height: 18)]
+        XCTAssertEqual(PDFImport.mixedRows(heading + body, recognized: recognized),
                        ["Komuna titolo", "Unua", "Dua", "Tria", "Kvara"])
+        let aligned = [word("Supra maldekstra", x: 40, y: 210), word("Supra dekstra", x: 123, y: 210)]
+        XCTAssertEqual(PDFImport.mixedRows(aligned + body, recognized: recognized),
+                       ["Supra maldekstra", "Unua", "Dua", "Supra dekstra", "Tria", "Kvara"])
     }
 
     private func archive(_ name: String, part: String, in directory: URL, xml: String) throws -> URL {

@@ -117,9 +117,16 @@ enum PDFImport {
             }
             if let narrow {
                 let ocrBounds = blocks.reduce(CGRect.null) { $0.union($1) }
-                // A native heading or footer outside the OCR columns can span a narrow gutter.
-                if let (bottom, top) = split(region, lower: \.box.minY, upper: \.box.maxY, minimumGap: lineHeight * 0.6,
-                                             accepting: { edge, next in edge >= ocrBounds.maxY || next <= ocrBounds.minY }) {
+                if let (bottom, top) = split(region, lower: \.box.minY, upper: \.box.maxY, minimumGap: 0,
+                                             accepting: { edge, next in
+                    if edge >= ocrBounds.maxY {
+                        return spanningBand(narrow, lineHeight: lineHeight) { $0.box.minY >= next }
+                    }
+                    if next <= ocrBounds.minY {
+                        return spanningBand(narrow, lineHeight: lineHeight) { $0.box.maxY <= edge }
+                    }
+                    return false
+                }) {
                     return readRegion(top, depth: depth + 1) + readRegion(bottom, depth: depth + 1)
                 }
                 if let ordered = columns(narrow) { return ordered }
@@ -131,6 +138,25 @@ enum PDFImport {
             return rows(region)
         }
         return readRegion(words, depth: 0)
+    }
+
+    private static func spanningBand(_ columns: ([Word], [Word]), lineHeight: CGFloat, inBand: (Word) -> Bool) -> Bool {
+        let left = columns.0.filter(inBand)
+        let right = columns.1.filter(inBand)
+        guard !left.isEmpty, !right.isEmpty,
+              let rightColumnStart = columns.1.filter({ !inBand($0) }).map(\.box.minX).min(),
+              let leftColumnStart = columns.0.filter({ !inBand($0) }).map(\.box.minX).min(),
+              let rightEdge = right.map(\.box.minX).min() else { return false }
+        return lineGroups(left + right).allSatisfy { line in
+            let leftWords = line.filter { $0.box.minX < rightEdge }
+            let rightWords = line.filter { $0.box.minX >= rightEdge }
+            guard let start = leftWords.map(\.box.minX).min(), let end = leftWords.map(\.box.maxX).max(),
+                  let rightStart = rightWords.map(\.box.minX).min() else { return false }
+            // Partially recognized columns still align with the rest of the text.
+            let alignment = max(3, lineHeight * 0.35)
+            let centered = abs(start - leftColumnStart) > alignment || abs(rightStart - rightColumnStart) > alignment
+            return line.contains { $0.box.height > lineHeight * 1.15 } || (centered && rightStart - end < lineHeight * 0.9)
+        }
     }
 
     private static func split(_ words: [Word], lower: KeyPath<Word, CGFloat>, upper: KeyPath<Word, CGFloat>,
