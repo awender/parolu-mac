@@ -417,7 +417,9 @@ final class XMLPart: NSObject, XMLParserDelegate {
                 if stopAtMatch { return }
             }
             if wordAlternates, node.name == "AlternateContent" {
-                let choice = node.children.first { $0.name == "Choice" && $0.first("t") != nil }
+                let choice = node.children.first { branch in
+                    branch.name == "Choice" && ["t", "tab", "br"].contains { branch.first($0) != nil }
+                }
                     ?? node.children.first { $0.name == "Fallback" }
                 if let choice { collect(choice) }
             } else {

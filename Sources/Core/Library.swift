@@ -61,15 +61,21 @@ struct StateStore: Sendable {
         try FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
     }
 
-    func read<T: Decodable>(_ name: String, as type: T.Type) throws -> T? {
+    func read<T: Decodable>(_ name: String, as type: T.Type, matching: (T) -> Bool = { _ in true }) throws -> T? {
         let path = directory.appendingPathComponent(name)
-        let backup = path.appendingPathExtension("bak")
-        if !FileManager.default.fileExists(atPath: path.path) && !FileManager.default.fileExists(atPath: backup.path) { return nil }
-        do { return try JSONDecoder().decode(type, from: Data(contentsOf: path)) }
-        catch {
-            if let bytes = try? Data(contentsOf: backup), let restored = try? JSONDecoder().decode(type, from: bytes) { return restored }
+        var exists = false
+        var readable = false
+        for candidate in [path, path.appendingPathExtension("bak")] where FileManager.default.fileExists(atPath: candidate.path) {
+            exists = true
+            if let bytes = try? Data(contentsOf: candidate), let decoded = try? JSONDecoder().decode(type, from: bytes) {
+                if matching(decoded) { return decoded }
+                readable = true
+            }
+        }
+        if exists && !readable {
             throw ParoluError("La konservitaj datumoj estas difektitaj: \(name).")
         }
+        return nil
     }
 
     func write<T: Codable>(_ value: T, to name: String) throws {

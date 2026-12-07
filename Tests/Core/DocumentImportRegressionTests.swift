@@ -25,7 +25,10 @@ final class DocumentImportRegressionTests: XCTestCase {
               </mc:AlternateContent></w:r>
               <w:r><w:t>la ekstera frazo.</w:t></w:r>
             </w:p>
-            <w:p><w:r><w:t>En la skatolo.</w:t><w:tab/><w:t>Denove.</w:t></w:r></w:p>
+            <w:p><w:r><w:t>En la skatolo.</w:t></w:r>
+              <mc:AlternateContent><mc:Choice Requires="wps"><w:r><w:tab/></w:r></mc:Choice></mc:AlternateContent>
+              <w:r><w:t>Denove.</w:t></w:r>
+            </w:p>
           </w:body>
         </w:document>
         """)
@@ -62,6 +65,12 @@ final class DocumentImportRegressionTests: XCTestCase {
         draw("Kvara linio.", in: pdf, at: CGPoint(x: 345, y: 565))
         draw("Kvina linio.", in: pdf, at: CGPoint(x: 345, y: 533))
         draw("Sesa linio.", in: pdf, at: CGPoint(x: 345, y: 501))
+        // Searchable PDFs can have native text in an invisible OCR layer.
+        pdf.saveGState()
+        pdf.setTextDrawingMode(.invisible)
+        draw("Kaŝita maldekstra linio.", in: pdf, at: CGPoint(x: 42, y: 458))
+        draw("Kaŝita dekstra linio.", in: pdf, at: CGPoint(x: 345, y: 458))
+        pdf.restoreGState()
         pdf.endPDFPage()
         pdf.beginPDFPage(nil)
         draw("Unua linio.", in: pdf, at: CGPoint(x: 42, y: 565))
@@ -74,9 +83,25 @@ final class DocumentImportRegressionTests: XCTestCase {
         let book = try await DocumentImporter.read(url)
         XCTAssertEqual(book.chapters.map(\.page), [1, 2, 3])
         XCTAssertEqual(ReadingMap(book).sentences.map(\.text), [
-            "Dokumento kun du kolumnoj por legado", "Unua linio.", "Dua linio.", "Tria linio.",
-            "Kvara linio.", "Kvina linio.", "Sesa linio.", "Unua linio.", "Dua linio."
+            "Dokumento kun du kolumnoj por legado", "Unua linio.", "Dua linio.", "Tria linio.", "Kaŝita maldekstra linio.",
+            "Kvara linio.", "Kvina linio.", "Sesa linio.", "Kaŝita dekstra linio.", "Unua linio.", "Dua linio."
         ])
+    }
+
+    func testMixedPDFLayoutUsesOCRBlocksForANarrowGutter() {
+        func word(_ text: String, x: CGFloat, y: CGFloat, block: Int = 0) -> PDFImport.Word {
+            PDFImport.Word(text: text, box: CGRect(x: x, y: y, width: 65, height: 14), block: block)
+        }
+        let nativeTop = word("Unua", x: 40, y: 160)
+        let nativeBottom = word("Kvara", x: 123, y: 140)
+        let leftBottom = word("Dua", x: 40, y: 140, block: 1)
+        let rightTop = word("Tria", x: 123, y: 160, block: 2)
+        let recognized = [
+            word("Unua", x: 40, y: 160, block: 1), leftBottom,
+            rightTop, word("Kvara", x: 123, y: 140, block: 2)
+        ]
+        XCTAssertEqual(PDFImport.mixedRows([nativeTop, nativeBottom, leftBottom, rightTop], recognized: recognized),
+                       ["Unua", "Dua", "Tria", "Kvara"])
     }
 
     private func archive(_ name: String, part: String, in directory: URL, xml: String) throws -> URL {

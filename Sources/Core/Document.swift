@@ -102,17 +102,6 @@ struct Book: Codable, Identifiable, Hashable {
                 return bookmark
             }
 
-            let preserved = newUnits.filter {
-                $0.range.location >= replaced.lowerBound && NSMaxRange($0.range) <= replaced.upperBound + delta
-                    && $0.text.utf16.elementsEqual(unit.text.utf16)
-            }
-            if preserved.count == 1 {
-                bookmark.position = preserved[0].range.location + (anchor - start)
-                return bookmark
-            }
-            if preserved.count > 1 { return nil }
-
-            // Reattach to the surviving part of this unit if the original anchor was replaced.
             let prefixEnd = min(end, replaced.lowerBound)
             let suffixStart = max(start, replaced.upperBound)
             if anchor < prefixEnd {
@@ -124,7 +113,12 @@ struct Book: Codable, Identifiable, Hashable {
                       TextPipeline.hasSpokenContent(String(decoding: old[start..<prefixEnd], as: UTF16.self)) {
                 bookmark.position = start
             } else {
-                return nil
+                let preserved = newUnits.filter {
+                    $0.range.location >= replaced.lowerBound && NSMaxRange($0.range) <= replaced.upperBound + delta
+                        && $0.text.utf16.elementsEqual(unit.text.utf16)
+                }
+                guard preserved.count == 1 else { return nil }
+                bookmark.position = preserved[0].range.location + (anchor - start)
             }
             bookmark.label = TextPipeline.preview(newText, at: bookmark.position)
             return bookmark.label.isEmpty ? nil : bookmark

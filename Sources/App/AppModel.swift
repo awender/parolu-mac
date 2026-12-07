@@ -103,7 +103,8 @@ final class AppModel: ObservableObject {
             preferences = try store.read("settings.json", as: Preferences.self) ?? Preferences()
             library = try store.read("library.json", as: LibraryState.self) ?? LibraryState()
             do {
-                let progress = try store.read("reading-positions.json", as: ReadingPositions.self)
+                let generation = library.positionGeneration
+                let progress = try store.read("reading-positions.json", as: ReadingPositions.self) { $0.generation == generation }
                 progress?.restore(in: &library)
             } catch { report(error) }
             libraryWriter = LibraryWriter(store: store, generation: library.positionGeneration)

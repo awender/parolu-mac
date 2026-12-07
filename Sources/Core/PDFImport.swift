@@ -4,7 +4,7 @@ import PDFKit
 import Tesseract
 
 enum PDFImport {
-    private struct Word {
+    struct Word {
         let text: String
         let box: CGRect
         var block = 0
@@ -53,7 +53,7 @@ enum PDFImport {
                     }
                 }
                 if extra.isEmpty { return nativeText.lineNormalized.components(separatedBy: "\n\n") }
-                return mixedRows(native + extra)
+                return mixedRows(native + extra, recognized: raster)
             }
             if !paragraphs.isEmpty {
                 book.chapters.append(Chapter(title: "Paĝo \(index + 1)", paragraphs: paragraphs, page: index + 1))
@@ -79,17 +79,30 @@ enum PDFImport {
         return paragraphs
     }
 
-    private static func mixedRows(_ words: [Word]) -> [String] {
+    static func mixedRows(_ words: [Word], recognized: [Word]) -> [String] {
         let heights = words.map(\.box.height).sorted()
         guard !heights.isEmpty else { return [] }
         let lineHeight = heights[heights.count / 2]
+        let recognizedBlocks = Dictionary(grouping: recognized, by: \.block).values.map {
+            $0.reduce(CGRect.null) { $0.union($1.box) }
+        }
 
         func readRegion(_ region: [Word], depth: Int) -> [String] {
             guard region.count > 1, depth < 24 else { return rows(region) }
+            let bounds = region.reduce(CGRect.null) { $0.union($1.box) }
+            let blocks = recognizedBlocks.filter { $0.intersects(bounds) }
             // Split on whitespace gutters before forming rows. A spanning heading can
             // prevent a column split until its horizontal band is separated.
             if let (left, right) = split(region, lower: \.box.minX, upper: \.box.maxX,
-                                         minimumGap: max(12, lineHeight * 1.5)) {
+                                         minimumGap: max(4, lineHeight * 0.4), accepting: { edge, next in
+                if next - edge > max(12, lineHeight * 1.5) { return true }
+                let cut = (edge + next) / 2
+                let leftBlocks = blocks.filter { $0.maxX <= cut }
+                let rightBlocks = blocks.filter { $0.minX >= cut }
+                return leftBlocks.count + rightBlocks.count == blocks.count && leftBlocks.contains { left in
+                    rightBlocks.contains { right in min(left.maxY, right.maxY) > max(left.minY, right.minY) }
+                }
+            }) {
                 let leftBounds = left.reduce(CGRect.null) { $0.union($1.box) }
                 let rightBounds = right.reduce(CGRect.null) { $0.union($1.box) }
                 if min(leftBounds.maxY, rightBounds.maxY) > max(leftBounds.minY, rightBounds.minY) {
@@ -106,15 +119,16 @@ enum PDFImport {
     }
 
     private static func split(_ words: [Word], lower: KeyPath<Word, CGFloat>, upper: KeyPath<Word, CGFloat>,
-                              minimumGap: CGFloat) -> ([Word], [Word])? {
+                              minimumGap: CGFloat, accepting: (CGFloat, CGFloat) -> Bool = { _, _ in true }) -> ([Word], [Word])? {
         let sorted = words.sorted { $0[keyPath: lower] < $1[keyPath: lower] }
         var edge = sorted[0][keyPath: upper]
         var largestGap = minimumGap
         var cut: Int?
         for index in sorted.indices.dropFirst() {
             let word = sorted[index]
-            let gap = word[keyPath: lower] - edge
-            if gap > largestGap {
+            let next = word[keyPath: lower]
+            let gap = next - edge
+            if gap > largestGap && accepting(edge, next) {
                 largestGap = gap
                 cut = index
             }

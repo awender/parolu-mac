@@ -62,13 +62,16 @@ final class ReadingAndExportTests: XCTestCase {
         XCTAssertEqual(progress.generation, adopted.positionGeneration)
         let lastPosition = model.book.position
 
-        model.updateText("Alia dokumenta teksto.")
+        model.updateText("Alia dokumenta teksto. Jen nova frazo.")
         model.move(to: 0)
+        await model.saveInBackground()
+        let newPosition = model.map.sentences[1].range.location
+        model.move(to: newPosition)
         await model.saveInBackground()
         let edited = AppModel()
         edited.start(in: directory)
-        XCTAssertEqual(edited.book.position, 0)
-        XCTAssertEqual(edited.map.text, "Alia dokumenta teksto.")
+        XCTAssertEqual(edited.book.position, newPosition)
+        XCTAssertEqual(edited.map.text, "Alia dokumenta teksto. Jen nova frazo.")
 
         try Data("bad".utf8).write(to: directory.appendingPathComponent("library.json"))
         let recovered = AppModel()
@@ -111,6 +114,13 @@ final class ReadingAndExportTests: XCTestCase {
         afterDeletion.start(in: path)
         XCTAssertTrue(afterDeletion.book.bookmarks.isEmpty)
         XCTAssertTrue(afterDeletion.map.text.contains(marked))
+    }
+
+    func testInsertionOfACopyDoesNotCaptureAnExistingBookmark() {
+        var book = Book.personal("Jen la frazo.")
+        book.bookmarks = [Bookmark(position: 0, label: "Jen la frazo.")]
+        book.edit("Jen aliaĵo. Jen la frazo. Plia la frazo.", replacing: NSRange(location: 4, length: 0))
+        XCTAssertEqual(book.bookmarks.first?.position, 0)
     }
 
     @MainActor
