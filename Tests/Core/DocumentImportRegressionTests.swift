@@ -101,6 +101,7 @@ final class DocumentImportRegressionTests: XCTestCase {
                 XCTAssertEqual(read, wanted, "PDF page \(page + 1), reading unit \(index + 1)")
             }
         }
+        XCTAssertEqual(ReadingMap(book).sentences.map(\.text), expected.flatMap { $0 })
     }
 
     func testMixedPDFLayoutUsesOCRBlocksForANarrowGutter() {
