@@ -42,6 +42,42 @@ final class ReadingAndExportTests: XCTestCase {
     }
 
     @MainActor
+    func testReadingPositionsStayWithTheMatchingLibrarySnapshot() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = try StateStore(directory: directory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let legacy = Book.personal("Unua frazo. Dua frazo. Lasta frazo.")
+        var library = LibraryState()
+        library.remember(legacy, opened: true)
+        try store.write(library, to: "library.json")
+
+        let model = AppModel()
+        model.start(in: directory)
+        model.move(to: model.map.sentences[1].range.location)
+        await model.saveInBackground()
+        let adopted = try XCTUnwrap(store.read("library.json", as: LibraryState.self))
+        model.move(to: model.map.sentences[2].range.location)
+        await model.saveInBackground()
+        let progress = try XCTUnwrap(store.read("reading-positions.json", as: ReadingPositions.self))
+        XCTAssertEqual(progress.generation, adopted.positionGeneration)
+        let lastPosition = model.book.position
+
+        model.updateText("Alia dokumenta teksto.")
+        model.move(to: 0)
+        await model.saveInBackground()
+        let edited = AppModel()
+        edited.start(in: directory)
+        XCTAssertEqual(edited.book.position, 0)
+        XCTAssertEqual(edited.map.text, "Alia dokumenta teksto.")
+
+        try Data("bad".utf8).write(to: directory.appendingPathComponent("library.json"))
+        let recovered = AppModel()
+        recovered.start(in: directory)
+        XCTAssertEqual(recovered.map.text, legacy.readingText)
+        XCTAssertEqual(recovered.book.position, lastPosition)
+    }
+
+    @MainActor
     func testBookmarksFollowUTF16EditsAndAreRemovedWithTheirSentence() async throws {
         let (model, path) = makeModel(HeldRender(""))
         defer { try? FileManager.default.removeItem(at: path) }

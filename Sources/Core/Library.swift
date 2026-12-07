@@ -92,10 +92,10 @@ struct ReadingPositions: Codable {
         let lastRead: Date
     }
 
-    let generation: UUID?
+    let generation: UUID
     let entries: [String: Entry]
 
-    init(_ library: LibraryState, generation: UUID?) {
+    init(_ library: LibraryState, generation: UUID) {
         self.generation = generation
         var entries = [String: Entry]()
         for book in library.books {
@@ -143,14 +143,15 @@ final class LibraryWriter: @unchecked Sendable {
     }
 
     private func write(_ library: LibraryState, changes: Int, positions: Int) throws {
-        if changes > savedLibrary {
+        if changes > savedLibrary || (generation == nil && positions > savedPositions) {
             var snapshot = library
-            snapshot.positionGeneration = UUID()
+            let nextGeneration = UUID()
+            snapshot.positionGeneration = nextGeneration
             try store.write(snapshot, to: "library.json")
-            generation = snapshot.positionGeneration
+            generation = nextGeneration
             savedLibrary = changes
             savedPositions = positions
-        } else if positions > savedPositions {
+        } else if positions > savedPositions, let generation {
             try store.write(ReadingPositions(library, generation: generation), to: "reading-positions.json")
             savedPositions = positions
         }
