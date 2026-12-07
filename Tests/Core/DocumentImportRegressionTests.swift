@@ -29,12 +29,18 @@ final class DocumentImportRegressionTests: XCTestCase {
               <mc:AlternateContent><mc:Choice Requires="wps"><w:r><w:tab/></w:r></mc:Choice></mc:AlternateContent>
               <w:r><w:t>Denove.</w:t></w:r>
             </w:p>
+            <mc:AlternateContent>
+              <mc:Choice Requires="wps"><w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="360"/></w:tabs></w:pPr></w:p></mc:Choice>
+              <mc:Fallback><w:p><w:r><w:t>Rezerva frazo.</w:t></w:r></w:p></mc:Fallback>
+            </mc:AlternateContent>
           </w:body>
         </w:document>
         """)
         let word = try await DocumentImporter.read(docx)
-        XCTAssertEqual(word.chapters.map(\.paragraphs), [["Jen la ekstera frazo."], ["En la skatolo.", "En la skatolo. Denove."]])
-        XCTAssertEqual(ReadingMap(word).text, "Jen la ekstera frazo.\n\nEn la skatolo.\n\nEn la skatolo. Denove.")
+        XCTAssertEqual(word.chapters.map(\.paragraphs), [
+            ["Jen la ekstera frazo."], ["En la skatolo.", "En la skatolo. Denove.", "Rezerva frazo."]
+        ])
+        XCTAssertEqual(ReadingMap(word).text, "Jen la ekstera frazo.\n\nEn la skatolo.\n\nEn la skatolo. Denove.\n\nRezerva frazo.")
 
         let odt = try archive("separators.odt", part: "content.xml", in: directory, xml: """
         <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
@@ -89,19 +95,21 @@ final class DocumentImportRegressionTests: XCTestCase {
     }
 
     func testMixedPDFLayoutUsesOCRBlocksForANarrowGutter() {
-        func word(_ text: String, x: CGFloat, y: CGFloat, block: Int = 0) -> PDFImport.Word {
-            PDFImport.Word(text: text, box: CGRect(x: x, y: y, width: 65, height: 14), block: block)
+        func word(_ text: String, x: CGFloat, y: CGFloat, width: CGFloat = 65, block: Int = 0) -> PDFImport.Word {
+            PDFImport.Word(text: text, box: CGRect(x: x, y: y, width: width, height: 14), block: block)
         }
         let nativeTop = word("Unua", x: 40, y: 160)
         let nativeBottom = word("Kvara", x: 123, y: 140)
         let leftBottom = word("Dua", x: 40, y: 140, block: 1)
         let rightTop = word("Tria", x: 123, y: 160, block: 2)
         let recognized = [
-            word("Unua", x: 40, y: 160, block: 1), leftBottom,
-            rightTop, word("Kvara", x: 123, y: 140, block: 2)
+            word("Unua", x: 40, y: 160, width: 76, block: 1), leftBottom,
+            rightTop, word("Kvara", x: 121, y: 140, block: 2)
         ]
-        XCTAssertEqual(PDFImport.mixedRows([nativeTop, nativeBottom, leftBottom, rightTop], recognized: recognized),
-                       ["Unua", "Dua", "Tria", "Kvara"])
+        let heading = [word("Komuna", x: 40, y: 210), word("titolo", x: 123, y: 210)]
+        let merged = heading + [nativeTop, nativeBottom, leftBottom, rightTop]
+        XCTAssertEqual(PDFImport.mixedRows(merged, recognized: recognized),
+                       ["Komuna titolo", "Unua", "Dua", "Tria", "Kvara"])
     }
 
     private func archive(_ name: String, part: String, in directory: URL, xml: String) throws -> URL {

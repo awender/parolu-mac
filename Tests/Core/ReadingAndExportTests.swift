@@ -123,6 +123,14 @@ final class ReadingAndExportTests: XCTestCase {
         XCTAssertEqual(book.bookmarks.first?.position, 0)
     }
 
+    func testBookmarkFollowsASentenceMovedByReplacement() {
+        let original = "Jen la kato. Jen la hundo."
+        var book = Book.personal(original)
+        book.bookmarks = [Bookmark(position: 0, label: "Jen la kato.")]
+        book.edit("Jen la hundo. Jen la kato.", replacing: NSRange(location: 7, length: original.utf16.count - 7))
+        XCTAssertEqual(book.bookmarks.first?.position, "Jen la hundo. ".utf16.count)
+    }
+
     @MainActor
     func testAudioSeekWhileStoppedAndAfterPlaylistCompletion() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -46,6 +46,12 @@ targetTemplates:
       - path: Resources/Assets.xcassets
       - path: Resources/swift-cmark-COPYING.txt
         buildPhase: resources
+      - path: Resources/SwiftSoup-LICENSE.txt
+        buildPhase: resources
+      - path: Resources/ZIPFoundation-LICENSE.txt
+        buildPhase: resources
+      - path: Resources/Tesseract-Apple-LICENSE.txt
+        buildPhase: resources
       - path: LICENSE
         buildPhase: resources
       - path: BuildInputs/Runtime

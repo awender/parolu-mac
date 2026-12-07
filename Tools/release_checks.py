@@ -122,6 +122,9 @@ def validate(label, path):
     if not is_mac and sorted(families) != [1, 2]:
         raise RuntimeError("The device app must support both iPhone and iPad.")
     resources = base / "Resources" if is_mac else base
+    for notice in ("LICENSE", "SwiftSoup-LICENSE.txt", "ZIPFoundation-LICENSE.txt", "Tesseract-Apple-LICENSE.txt"):
+        if not (resources / notice).is_file() or (resources / notice).stat().st_size == 0:
+            raise RuntimeError(f"Missing packaged {label} notice: {notice}")
     extension_resources = extension / "Contents/Resources" if is_mac else extension
     for location in (resources, extension_resources):
         for name in ("vera.onnx", "vera.onnx.json"):

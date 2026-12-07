@@ -147,7 +147,7 @@ enum DocumentImporter {
             let direct = properties?.first("outlineLvl")?.attributes["val"].flatMap(Int.init)
             let style = properties?.first("pStyle")?.attributes["val"]?.lowercased() ?? ""
             let level = direct.map { (0...8).contains($0) ? $0 + 1 : 0 } ?? levels[style, default: 0]
-            let runs = p.descendants("t", "tab", "br", excluding: "p", wordAlternates: true)
+            let runs = p.descendants("t", "tab", "br", excluding: ["p", "pPr", "rPr"], wordAlternates: true)
             let text = runs.map { $0.name == "t" ? $0.text : " " }.joined()
             return (text, level)
         })
@@ -406,19 +406,19 @@ final class XMLPart: NSObject, XMLParserDelegate {
         for child in children { if let result = child.first(name) { return result } }
         return nil
     }
-    func descendants(_ names: String..., stopAtMatch: Bool = false, excluding: String? = nil,
+    func descendants(_ names: String..., stopAtMatch: Bool = false, excluding: [String] = [],
                      wordAlternates: Bool = false) -> [XMLPart] {
         let names = Set(names)
         var result = [XMLPart]()
         func collect(_ node: XMLPart) {
-            guard node.name != excluding else { return }
+            guard !excluding.contains(node.name) else { return }
             if names.contains(node.name) {
                 result.append(node)
                 if stopAtMatch { return }
             }
             if wordAlternates, node.name == "AlternateContent" {
                 let choice = node.children.first { branch in
-                    branch.name == "Choice" && ["t", "tab", "br"].contains { branch.first($0) != nil }
+                    branch.name == "Choice" && !branch.descendants("t", "tab", "br", excluding: ["pPr", "rPr"]).isEmpty
                 }
                     ?? node.children.first { $0.name == "Fallback" }
                 if let choice { collect(choice) }

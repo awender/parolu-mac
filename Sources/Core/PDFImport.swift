@@ -89,25 +89,40 @@ enum PDFImport {
 
         func readRegion(_ region: [Word], depth: Int) -> [String] {
             guard region.count > 1, depth < 24 else { return rows(region) }
-            let bounds = region.reduce(CGRect.null) { $0.union($1.box) }
-            let blocks = recognizedBlocks.filter { $0.intersects(bounds) }
-            // Split on whitespace gutters before forming rows. A spanning heading can
-            // prevent a column split until its horizontal band is separated.
-            if let (left, right) = split(region, lower: \.box.minX, upper: \.box.maxX,
-                                         minimumGap: max(4, lineHeight * 0.4), accepting: { edge, next in
-                if next - edge > max(12, lineHeight * 1.5) { return true }
-                let cut = (edge + next) / 2
-                let leftBlocks = blocks.filter { $0.maxX <= cut }
-                let rightBlocks = blocks.filter { $0.minX >= cut }
-                return leftBlocks.count + rightBlocks.count == blocks.count && leftBlocks.contains { left in
-                    rightBlocks.contains { right in min(left.maxY, right.maxY) > max(left.minY, right.minY) }
-                }
-            }) {
+            func columns(_ pair: ([Word], [Word])?) -> [String]? {
+                guard let (left, right) = pair else { return nil }
                 let leftBounds = left.reduce(CGRect.null) { $0.union($1.box) }
                 let rightBounds = right.reduce(CGRect.null) { $0.union($1.box) }
-                if min(leftBounds.maxY, rightBounds.maxY) > max(leftBounds.minY, rightBounds.minY) {
-                    return readRegion(left, depth: depth + 1) + readRegion(right, depth: depth + 1)
+                guard min(leftBounds.maxY, rightBounds.maxY) > max(leftBounds.minY, rightBounds.minY) else { return nil }
+                return readRegion(left, depth: depth + 1) + readRegion(right, depth: depth + 1)
+            }
+            let bounds = region.reduce(CGRect.null) { $0.union($1.box) }
+            // Split on whitespace gutters before forming rows. A spanning heading can
+            // prevent a column split until its horizontal band is separated.
+            if let wide = columns(split(region, lower: \.box.minX, upper: \.box.maxX, minimumGap: max(12, lineHeight * 1.5))) {
+                return wide
+            }
+            let blocks = recognizedBlocks.filter { $0.intersects(bounds) }
+            let narrow = split(region, lower: \.box.minX, upper: \.box.maxX, minimumGap: max(4, lineHeight * 0.4)) { edge, next in
+                // The native words and the OCR blocks may have different edges.
+                for leftEdge in blocks.map(\.maxX) where leftEdge < next {
+                    let cut = max(edge, leftEdge)
+                    let leftBlocks = blocks.filter { $0.maxX <= cut }
+                    let rightBlocks = blocks.filter { $0.minX > cut }
+                    if leftBlocks.count + rightBlocks.count == blocks.count, leftBlocks.contains(where: { left in
+                        rightBlocks.contains { right in min(left.maxY, right.maxY) > max(left.minY, right.minY) }
+                    }) { return true }
                 }
+                return false
+            }
+            if let narrow {
+                let ocrBounds = blocks.reduce(CGRect.null) { $0.union($1) }
+                // A native heading or footer outside the OCR columns can span a narrow gutter.
+                if let (bottom, top) = split(region, lower: \.box.minY, upper: \.box.maxY, minimumGap: lineHeight * 0.6,
+                                             accepting: { edge, next in edge >= ocrBounds.maxY || next <= ocrBounds.minY }) {
+                    return readRegion(top, depth: depth + 1) + readRegion(bottom, depth: depth + 1)
+                }
+                if let ordered = columns(narrow) { return ordered }
             }
             if let (bottom, top) = split(region, lower: \.box.minY, upper: \.box.maxY,
                                          minimumGap: lineHeight * 0.6) {

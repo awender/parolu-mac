@@ -89,7 +89,8 @@ struct Book: Codable, Identifiable, Hashable {
             replaced = prefix..<(old.count - suffix)
         }
         let oldUnits = TextPipeline.segment(oldText, maximum: Int.max)
-        let newUnits = TextPipeline.segment(newText, maximum: Int.max)
+        let replacementEnd = replaced.upperBound + delta
+        let newUnits = !replaced.isEmpty && replacementEnd > replaced.lowerBound ? TextPipeline.segment(newText, maximum: Int.max) : []
         bookmarks = bookmarks.compactMap { original in
             guard let unit = oldUnits.first(where: { NSMaxRange($0.range) > original.position }) else { return nil }
             let start = unit.range.location
@@ -102,6 +103,15 @@ struct Book: Codable, Identifiable, Hashable {
                 return bookmark
             }
 
+            // A replacement may move the complete unit. An insertion leaves the original anchor available.
+            let preserved = newUnits.filter {
+                $0.range.location >= replaced.lowerBound && NSMaxRange($0.range) <= replacementEnd
+                    && $0.text.utf16.elementsEqual(unit.text.utf16)
+            }
+            if preserved.count == 1 {
+                bookmark.position = preserved[0].range.location + (anchor - start)
+                return bookmark
+            }
             let prefixEnd = min(end, replaced.lowerBound)
             let suffixStart = max(start, replaced.upperBound)
             if anchor < prefixEnd {
@@ -112,14 +122,7 @@ struct Book: Codable, Identifiable, Hashable {
             } else if start < prefixEnd,
                       TextPipeline.hasSpokenContent(String(decoding: old[start..<prefixEnd], as: UTF16.self)) {
                 bookmark.position = start
-            } else {
-                let preserved = newUnits.filter {
-                    $0.range.location >= replaced.lowerBound && NSMaxRange($0.range) <= replaced.upperBound + delta
-                        && $0.text.utf16.elementsEqual(unit.text.utf16)
-                }
-                guard preserved.count == 1 else { return nil }
-                bookmark.position = preserved[0].range.location + (anchor - start)
-            }
+            } else { return nil }
             bookmark.label = TextPipeline.preview(newText, at: bookmark.position)
             return bookmark.label.isEmpty ? nil : bookmark
         }
